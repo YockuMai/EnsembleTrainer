@@ -23,7 +23,8 @@ modelTrainingUI <- function(id) {
             label = "Очистить результаты",
             icon = icon("trash"),
             class = "btn-warning"
-          )
+          ),
+          uiOutput(ns("cancel_btn_ui"))
         ),
         div(
           style = "margin-top: 20px;",
@@ -88,9 +89,11 @@ modelTrainingServer <- function(id, session_data) {
       running = FALSE,
       result_path = NULL,
       cluster = NULL,
+      worker_pid = NULL,
       params_list = NULL,
       ordered_models = NULL,
-      user_id = NULL
+      user_id = NULL,
+      before_models = NULL
     )
     
     # ---- Отображение индикатора обучения ----
@@ -103,6 +106,64 @@ modelTrainingServer <- function(id, session_data) {
         tags$br(),
         "Идёт обучение в фоне, интерфейс не заблокирован."
       )
+    })
+    
+    # ---- Кнопка отмены обучения ----
+    output$cancel_btn_ui <- renderUI({
+      if (!training_state$running) return(NULL)
+      actionButton(
+        inputId = ns("cancel_btn"),
+        label = "Отменить обучение",
+        icon = icon("stop"),
+        class = "btn-danger btn-lg",
+        style = "margin-left: 10px;"
+      )
+    })
+    
+    # ---- Обработчик отмены обучения ----
+    observeEvent(input$cancel_btn, {
+      # Принудительно убиваем все Rscript-процессы (PSOCK воркеры)
+      # Основной процесс Shiny работает как R.exe / Rterm.exe, не Rscript.exe
+      tryCatch({
+        system("taskkill /F /IM Rscript.exe", intern = FALSE,
+               show.output.on.console = FALSE)
+      }, error = function(e) NULL, warning = function(w) NULL)
+      
+      # Останавливаем кластер (на всякий случай)
+      if (!is.null(training_state$cluster)) {
+        try(parallel::stopCluster(training_state$cluster), silent = TRUE)
+        training_state$cluster <- NULL
+      }
+      
+      # Удаляем модели, которые успели сохраниться на диск
+      if (!is.null(training_state$user_id) && !is.null(training_state$before_models)) {
+        models_dir <- file.path("session_data", paste0("user_", training_state$user_id), "models")
+        if (dir.exists(models_dir)) {
+          current_models <- list.files(models_dir, pattern = "\\.(rds|xgb)$")
+          new_models <- setdiff(current_models, training_state$before_models)
+          for (f in new_models) {
+            file_path <- file.path(models_dir, f)
+            if (file.exists(file_path)) unlink(file_path)
+          }
+        }
+      }
+      
+      # Удаляем файл-сигнал результата, если вдруг уже появился
+      if (!is.null(training_state$result_path) && file.exists(training_state$result_path)) {
+        unlink(training_state$result_path)
+      }
+      
+      # Сбрасываем состояние
+      training_state$running <- FALSE
+      training_state$result_path <- NULL
+      training_state$params_list <- NULL
+      training_state$ordered_models <- NULL
+      training_state$user_id <- NULL
+      training_state$worker_pid <- NULL
+      training_state$before_models <- NULL
+      
+      showNotification("Обучение отменено", type = "warning")
+      gc()
     })
     
     # ---- Таймер для опроса результата (в реактивном контексте Shiny) ----
@@ -245,12 +306,19 @@ modelTrainingServer <- function(id, session_data) {
       other_models <- if (have_stack) setdiff(selected_models, "stack") else selected_models
       ordered_models <- c(other_models, if (have_stack) "stack")
       
+      # Запоминаем список файлов моделей ДО обучения (для очистки при отмене)
+      models_dir <- file.path("session_data", paste0("user_", user_id), "models")
+      before_models <- if (dir.exists(models_dir)) {
+        list.files(models_dir, pattern = "\\.(rds|xgb)$")
+      } else character(0)
+      
       # Показываем индикатор
       training_state$running <- TRUE
       training_state$result_path <- result_path
       training_state$params_list <- params_list
       training_state$ordered_models <- ordered_models
       training_state$user_id <- user_id
+      training_state$before_models <- before_models
       
       showNotification(
         paste("Запущено обучение", length(ordered_models), "моделей в фоне..."),
@@ -260,6 +328,8 @@ modelTrainingServer <- function(id, session_data) {
       # Создаём кластер с 1 воркером для фонового выполнения
       cl <- parallel::makeCluster(1, type = "PSOCK")
       training_state$cluster <- cl
+      # Сохраняем PID воркера для принудительного завершения
+      training_state$worker_pid <- cl[[1]]$process
       
       # Загружаем библиотеки и исходники в воркере
       parallel::clusterEvalQ(cl, {
