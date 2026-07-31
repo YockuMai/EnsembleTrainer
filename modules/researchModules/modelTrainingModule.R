@@ -27,7 +27,8 @@ modelTrainingUI <- function(id) {
         ),
         div(
           style = "margin-top: 20px;",
-          uiOutput(ns("results_output"))
+          uiOutput(ns("results_output")),
+          uiOutput(ns("progress_output"))
         )
       )
     )
@@ -82,6 +83,119 @@ modelTrainingServer <- function(id, session_data) {
       }
     }
     
+    # ---- Реактивные значения для отслеживания состояния ----
+    training_state <- reactiveValues(
+      running = FALSE,
+      result_path = NULL,
+      cluster = NULL,
+      params_list = NULL,
+      ordered_models = NULL,
+      user_id = NULL
+    )
+    
+    # ---- Отображение индикатора обучения ----
+    output$progress_output <- renderUI({
+      if (!training_state$running) return(NULL)
+      div(
+        class = "alert alert-info",
+        style = "margin-top: 10px;",
+        tags$strong("Обучение моделей..."),
+        tags$br(),
+        "Идёт обучение в фоне, интерфейс не заблокирован."
+      )
+    })
+    
+    # ---- Таймер для опроса результата (в реактивном контексте Shiny) ----
+    poll_timer <- reactiveTimer(1000)
+    
+    observe({
+      poll_timer()
+      
+      # Проверяем только если обучение запущено
+      if (!training_state$running) return()
+      if (is.null(training_state$result_path)) return()
+      
+      res_path <- training_state$result_path
+      
+      if (file.exists(res_path)) {
+        # Воркер завершил работу — читаем результат
+        raw_results <- readRDS(res_path)
+        unlink(res_path)
+        
+        # Останавливаем кластер
+        if (!is.null(training_state$cluster)) {
+          parallel::stopCluster(training_state$cluster)
+          training_state$cluster <- NULL
+        }
+        
+        # Сохраняем параметры до очистки
+        params_list <- training_state$params_list
+        ordered_models <- training_state$ordered_models
+        user_id <- training_state$user_id
+        
+        # Сбрасываем состояние
+        training_state$running <- FALSE
+        training_state$result_path <- NULL
+        
+        # Обрабатываем результаты
+        if (is.list(raw_results)) {
+          trained_models_meta <- list()
+          results_all <- list()
+          
+          for (res in raw_results) {
+            if (is.list(res) && !is.null(res$success) && res$success) {
+              trained_models_meta[[res$model_id]] <- list(
+                path = res$model_path,
+                metrics = res$metrics,
+                params = res$params,
+                class = res$class
+              )
+              
+              results_all[[res$model_id]] <- data.frame(
+                Model = res$label,
+                Accuracy = res$metrics["Accuracy"],
+                Precision = res$metrics["Precision"],
+                Recall = res$metrics["Recall"],
+                F1 = res$metrics["F1"],
+                AUC = res$metrics["AUC"],
+                stringsAsFactors = FALSE
+              )
+            } else {
+              err_msg <- if (is.list(res)) (res$error %||% "Неизвестная ошибка") else "Неизвестная ошибка"
+              showNotification(paste("Ошибка в модели:", err_msg), type = "error")
+            }
+          }
+          
+          if (length(results_all) > 0) {
+            final_results <- do.call(rbind, results_all)
+            rownames(final_results) <- NULL
+            final_results$Params <- sapply(
+              names(results_all),
+              format_params_string, params_list = params_list
+            )
+            
+            session_data$trained_models <- trained_models_meta
+            session_data$training_results <- final_results
+            
+            save_user_data(user_id, session_data)
+            showNotification(
+              paste("Обучение завершено! Обучилось", length(results_all),
+                    "из", length(ordered_models), "моделей."),
+              type = "message"
+            )
+          } else {
+            session_data$trained_models <- list()
+            session_data$training_results <- NULL
+            showNotification("Не удалось обучить ни одну модель", type = "warning")
+          }
+        } else {
+          showNotification("Ошибка: неверный формат результата", type = "error")
+        }
+        
+        gc()
+      }
+    })
+    
     # ---- Обработчик кнопки "Обучить" ----
     observeEvent(input$train_btn, {
       user_id <- session_data$user_id
@@ -112,32 +226,42 @@ modelTrainingServer <- function(id, session_data) {
       train_data <- df[train_idx, ]
       test_data <- df[-train_idx, ]
       
-      # ---- Параллельное обучение моделей ----
-      showNotification(
-        paste("Начато обучение", length(selected_models), "моделей..."),
-        type = "message", duration = NULL
-      )
-      
-      # Сохраняем данные во временные файлы для передачи воркерам
+      # ---- Запуск фонового обучения через parallel ----
+      # Сохраняем данные во временные файлы
       train_path <- tempfile(fileext = ".rds")
       test_path <- tempfile(fileext = ".rds")
       saveRDS(train_data, train_path, compress = FALSE)
       saveRDS(test_data, test_path, compress = FALSE)
       
-      # Освобождаем память от исходных данных (они уже сохранены на диск)
+      # Путь к файлу с результатами (сигнал завершения)
+      result_path <- tempfile(fileext = ".rds")
+      
+      # Освобождаем память
       rm(df, train_data, test_data)
       gc()
       
-      # Определяем доступные ядра
-      n_cores <- parallel::detectCores()
-      # Оставляем 1 ядро для основного процесса Shiny
-      n_workers <- min(n_cores - 1, length(selected_models))
-      if (n_workers < 1) n_workers <- 1
+      # Упорядочиваем модели: сначала обычные, потом стекинг
+      have_stack <- "stack" %in% selected_models
+      other_models <- if (have_stack) setdiff(selected_models, "stack") else selected_models
+      ordered_models <- c(other_models, if (have_stack) "stack")
       
-      # Создаём кластер
-      cl <- parallel::makeCluster(n_workers, type = "PSOCK")
+      # Показываем индикатор
+      training_state$running <- TRUE
+      training_state$result_path <- result_path
+      training_state$params_list <- params_list
+      training_state$ordered_models <- ordered_models
+      training_state$user_id <- user_id
       
-      # Загружаем библиотеки и исходники в каждом воркере
+      showNotification(
+        paste("Запущено обучение", length(ordered_models), "моделей в фоне..."),
+        type = "message", duration = NULL
+      )
+      
+      # Создаём кластер с 1 воркером для фонового выполнения
+      cl <- parallel::makeCluster(1, type = "PSOCK")
+      training_state$cluster <- cl
+      
+      # Загружаем библиотеки и исходники в воркере
       parallel::clusterEvalQ(cl, {
         library(caret)
         library(randomForest)
@@ -159,118 +283,117 @@ modelTrainingServer <- function(id, session_data) {
         source("R/db_functions.R")
       })
       
-      # Экспортируем общие данные в воркеры
-      parallel::clusterExport(cl, c("train_path", "test_path", "target", "params_list", "user_id"),
+      # Экспортируем данные в воркер
+      parallel::clusterExport(cl, c("train_path", "test_path", "target", "params_list", "user_id",
+                                    "ordered_models", "result_path"),
                               envir = environment())
       
-      # Упорядочиваем модели: сначала все обычные, потом стекинг (если выбран)
-      have_stack <- "stack" %in% selected_models
-      other_models <- if (have_stack) setdiff(selected_models, "stack") else selected_models
-      ordered_models <- c(other_models, if (have_stack) "stack")
+      # Определяем количество ядер для параллельного обучения ВНУТРИ воркера
+      n_cores <- parallel::detectCores()
+      n_workers <- min(n_cores - 1, length(ordered_models))
+      if (n_workers < 1) n_workers <- 1
       
-      # Запускаем обучение с балансировкой нагрузки
-      # clusterApplyLB сам распределяет задачи по свободным воркерам
-      # Стекинг (последний в списке) начнётся только когда освободится хотя бы один воркер
-      raw_results <- parallel::clusterApplyLB(cl, ordered_models, function(model_id) {
-        # Функция определена прямо здесь, чтобы избежать проблем с сериализацией
+      # Экспортируем количество воркеров
+      parallel::clusterExport(cl, "n_workers", envir = environment())
+      
+      # Функция, которая выполняется в фоновом воркере
+      # Она запускает свой собственный parallel-кластер для распараллеливания
+      # Результаты сохраняет в result_path (файловый сигнал завершения)
+      bg_train <- function(train_path, test_path, target, params_list, user_id,
+                          ordered_models, n_workers, result_path) {
+        # Загружаем данные
         train_data <- readRDS(train_path)
         test_data <- readRDS(test_path)
-        params <- params_list$params[[model_id]]
         
-        if (is.null(params)) {
-          return(list(model_id = model_id, success = FALSE, error = "Параметры не найдены"))
-        }
+        # Создаём внутренний кластер для параллельного обучения
+        inner_cl <- parallel::makeCluster(n_workers, type = "PSOCK")
         
-        result <- tryCatch({
-          if (model_id == "stack") {
-            res <- train_stacking(params, train_data, test_data, target)
-          } else {
-            res <- train_single_model(model_id, params, train_data, test_data, target)
-          }
+        # Загружаем библиотеки во внутренних воркерах
+        parallel::clusterEvalQ(inner_cl, {
+          library(caret)
+          library(randomForest)
+          library(xgboost)
+          library(gbm)
+          library(e1071)
+          library(rpart)
+          library(nnet)
+          library(ranger)
+          library(adabag)
+          library(ada)
+          library(kknn)
+          library(MASS)
+          library(pROC)
           
-          model_path <- save_model(res$model, user_id, model_id)
-          
-          list(
-            model_id = model_id,
-            model_path = model_path,
-            metrics = res$metrics,
-            params = params,
-            class = res$class,
-            label = res$label,
-            success = TRUE
-          )
-        }, error = function(e) {
-          list(model_id = model_id, success = FALSE, error = e$message)
+          source("R/utils.R")
+          source("R/model_trainers.R")
+          source("R/stacking_utils.R")
+          source("R/db_functions.R")
         })
         
-        rm(train_data, test_data)
-        gc()
+        # Экспортируем данные во внутренние воркеры
+        parallel::clusterExport(inner_cl,
+          c("train_path", "test_path", "target", "params_list", "user_id"),
+          envir = environment())
         
-        result
-      })
-      
-      # Останавливаем кластер — все процессы сразу завершаются
-      parallel::stopCluster(cl)
-      
-      # Удаляем временные файлы с данными
-      unlink(train_path)
-      unlink(test_path)
-      
-      # ---- Обработка результатов ----
-      trained_models_meta <- list()
-      results_all <- list()
-      
-      for (res in raw_results) {
-        if (res$success) {
-          trained_models_meta[[res$model_id]] <- list(
-            path = res$model_path,
-            metrics = res$metrics,
-            params = res$params,
-            class = res$class
-          )
+        # Параллельное обучение через clusterApplyLB
+        # Стекинг последним — начнётся когда освободится воркер
+        raw_results <- parallel::clusterApplyLB(inner_cl, ordered_models, function(model_id) {
+          train_data <- readRDS(train_path)
+          test_data <- readRDS(test_path)
+          params <- params_list$params[[model_id]]
           
-          results_all[[res$model_id]] <- data.frame(
-            Model = res$label,
-            Accuracy = res$metrics["Accuracy"],
-            Precision = res$metrics["Precision"],
-            Recall = res$metrics["Recall"],
-            F1 = res$metrics["F1"],
-            AUC = res$metrics["AUC"],
-            stringsAsFactors = FALSE
-          )
-        } else {
-          showNotification(
-            paste("Ошибка в модели", res$model_id, ":", res$error),
-            type = "error"
-          )
-        }
+          if (is.null(params)) {
+            return(list(model_id = model_id, success = FALSE, error = "Параметры не найдены"))
+          }
+          
+          tryCatch({
+            if (model_id == "stack") {
+              res <- train_stacking(params, train_data, test_data, target)
+            } else {
+              res <- train_single_model(model_id, params, train_data, test_data, target)
+            }
+            
+            model_path <- save_model(res$model, user_id, model_id)
+            
+            result_list <- list(
+              model_id = model_id,
+              model_path = model_path,
+              metrics = res$metrics,
+              params = params,
+              class = res$class,
+              label = res$label,
+              success = TRUE
+            )
+            
+            rm(train_data, test_data)
+            gc()
+            
+            result_list
+          }, error = function(e) {
+            rm(train_data, test_data)
+            gc()
+            list(model_id = model_id, success = FALSE, error = e$message)
+          })
+        })
+        
+        # Останавливаем внутренний кластер
+        parallel::stopCluster(inner_cl)
+        
+        # Удаляем временные файлы данных
+        unlink(train_path)
+        unlink(test_path)
+        
+        # Сохраняем результаты в файл-сигнал
+        saveRDS(raw_results, result_path)
+        
+        "done"
       }
       
-      # ---- Формирование итоговой таблицы ----
-      if (length(results_all) > 0) {
-        final_results <- do.call(rbind, results_all)
-        rownames(final_results) <- NULL
-        final_results$Params <- sapply(
-          names(results_all),
-          format_params_string, params_list = params_list
-        )
-        
-        session_data$trained_models <- trained_models_meta
-        session_data$training_results <- final_results
-        
-        save_user_data(user_id, session_data)
-        showNotification(
-          paste("Обучение завершено! Обучилось", length(results_all),
-                "из", length(selected_models), "моделей."),
-          type = "message"
-        )
-      } else {
-        showNotification("Не удалось обучить ни одну модель", type = "warning")
-        session_data$trained_models <- list()
-        session_data$training_results <- NULL
-      }
-      
-      gc()
+      # Отправляем задачу воркеру (неблокирующий вызов через sendCall)
+      parallel:::sendCall(cl[[1]], bg_train, list(
+        train_path, test_path, target, params_list, user_id,
+        ordered_models, n_workers, result_path
+      ))
     })
     
     # ---- Очистка результатов ----
