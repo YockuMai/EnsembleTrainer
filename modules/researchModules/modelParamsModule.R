@@ -60,7 +60,8 @@ render_rf_params <- function(ns, prefix, params, n_features = 50) {
                  value = params$maxnodes %||% 0, min = 0, max = 2000, step = 1),
     selectInput(id("replace"), "replace (выборка с возвращением)",
                 choices = c("TRUE" = TRUE, "FALSE" = FALSE),
-                selected = params$replace %||% TRUE)
+                selected = params$replace %||% TRUE,
+                selectize = FALSE)
   )
 }
 
@@ -114,7 +115,8 @@ render_ada_params <- function(ns, prefix, params, n_features = 50) {
                  value = params$maxdepth %||% 2, min = 1, max = 50, step = 1),
     selectInput(id("coeflearn"), "coeflearn",
                 choices = c("Breiman", "Freund", "Zhu"),
-                selected = params$coeflearn %||% "Breiman")
+                selected = params$coeflearn %||% "Breiman",
+                selectize = FALSE)
   )
 }
 
@@ -179,8 +181,8 @@ modelParamsUI <- function(id) {
   tagList(
     fluidRow(
       column(width = 3,
-        wellPanel(
-          h4("Выберите модели"),
+        div(class = "card-modern",
+          h4(icon("check-square-o"), "Выберите модели"),
           uiOutput(ns("models_checkbox_ui")),
           hr(),
           uiOutput(ns("target_var_ui")),
@@ -246,7 +248,8 @@ modelParamsServer <- function(id, session_data) {
       if (length(cat_cols) == 0) return(div(class = "alert alert-warning", "Нет факторных столбцов."))
       selected_target <- session_data$model_params$target_var
       if (is.null(selected_target) || !(selected_target %in% cat_cols)) selected_target <- cat_cols[1]
-      selectInput(ns("target_var"), "Целевая переменная", choices = cat_cols, selected = selected_target)
+      selectInput(ns("target_var"), "Целевая переменная", choices = cat_cols, selected = selected_target,
+                  selectize = FALSE)
     })
     
     get_n_features <- function() {
@@ -257,7 +260,8 @@ modelParamsServer <- function(id, session_data) {
     output$params_tabs <- renderUI({
       selected <- input$models_selected
       if (is.null(selected) || length(selected) == 0)
-        return(div(class = "alert alert-info", style = "margin-top: 20px;", h4("Выберите хотя бы одну модель")))
+        return(div(class = "alert alert-info", style = "margin-top: 20px;",
+                   h4(icon("info-circle"), "Выберите хотя бы одну модель")))
       
       tabs <- lapply(selected, function(mid) {
         if (mid == "stack") {

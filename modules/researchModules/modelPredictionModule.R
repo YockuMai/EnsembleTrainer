@@ -7,19 +7,24 @@ predictionUI <- function(id) {
     fluidRow(
       column(
         width = 4,
-        wellPanel(
-          h4("Выберите модель"),
+        div(class = "card-modern",
+          h4(icon("cubes"), "Выберите модель"),
           uiOutput(ns("model_selector")),
           br(),
-          actionButton(ns("predict_btn"), "Предсказать", class = "btn-primary btn-lg"),
+          actionButton(ns("predict_btn"), "Предсказать", 
+                       class = "btn-primary btn-lg",
+                       icon = icon("search"),
+                       style = "width: 100%;"),
           br(), br(),
-          verbatimTextOutput(ns("prediction_result"))
+          div(class = "prediction-result",
+            verbatimTextOutput(ns("prediction_result"))
+          )
         )
       ),
       column(
         width = 8,
-        wellPanel(
-          h4("Введите значения признаков"),
+        div(class = "card-modern",
+          h4(icon("keyboard-o"), "Введите значения признаков"),
           uiOutput(ns("inputs_panel"))
         )
       )
@@ -57,12 +62,12 @@ predictionServer <- function(id, session_data) {
       df <- prediction_data()
       target <- target_var()
       if (is.null(df) || is.null(target)) {
-        return(div("Данные не загружены или не выбрана целевая переменная"))
+        return(div(class = "alert alert-info", "Данные не загружены или не выбрана целевая переменная"))
       }
       
       feature_cols <- setdiff(names(df), target)
       if (length(feature_cols) == 0) {
-        return(div("Нет признаков для ввода"))
+        return(div(class = "alert alert-info", "Нет признаков для ввода"))
       }
       
       input_list <- lapply(feature_cols, function(col) {
@@ -72,7 +77,8 @@ predictionServer <- function(id, session_data) {
             inputId = ns(paste0("input_", col)),
             label = col,
             choices = choices,
-            selected = choices[1]
+            selected = choices[1],
+            selectize = FALSE
           )
         } else {
           numericInput(
@@ -90,14 +96,15 @@ predictionServer <- function(id, session_data) {
     output$model_selector <- renderUI({
       models <- session_data$trained_models
       if (is.null(models) || length(models) == 0) {
-        return(div("Нет обученных моделей"))
+        return(div(class = "alert alert-info", "Нет обученных моделей"))
       }
       model_names <- names(models)
       selectInput(
         inputId = ns("selected_model"),
         label = "Модель",
         choices = model_names,
-        selected = model_names[1]
+        selected = model_names[1],
+        selectize = FALSE
       )
     })
     

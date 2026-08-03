@@ -2,28 +2,41 @@ source("R/data_load_functions.R")   # теперь используем функ
 
 loadDataUI <- function(id) {
   ns <- NS(id)
-  sidebarLayout(
-    sidebarPanel(
+  fluidRow(
+    column(
       width = 3,
-      fileInput(ns("file"), "Выберите CSV файл",
-                accept = c(".csv"),
-                buttonLabel = "Обзор...",
-                placeholder = "Файл не выбран"),
-      selectInput(ns("sep"), "Разделитель:",
-                  choices = c("Автоматически" = "auto",
-                              "Точка с запятой (;)" = ";",
-                              "Запятая (,)" = ",",
-                              "Табуляция (\t)" = "\t",
-                              "Пайп (|)" = "|"),
-                  selected = "auto"),
-      checkboxInput(ns("has_factor"), "Определить факторы автоматически", value = TRUE),
-      actionButton(ns("load"), "Загрузить данные"),
-      actionButton(ns("clear"), "Очистить данные"),
+      div(class = "card-modern",
+        h4(icon("cloud-upload"), "Загрузка файла"),
+        fileInput(ns("file"), "Выберите CSV файл",
+                  accept = c(".csv"),
+                  buttonLabel = "Обзор...",
+                  placeholder = "Файл не выбран"),
+        selectInput(ns("sep"), "Разделитель:",
+                    choices = c("Автоматически" = "auto",
+                                "Точка с запятой (;)" = ";",
+                                "Запятая (,)" = ",",
+                                "Табуляция (\t)" = "\t",
+                                "Пайп (|)" = "|"),
+                    selected = "auto",
+                    selectize = FALSE),
+        checkboxInput(ns("has_factor"), "Определить факторы автоматически", value = TRUE),
+        br(),
+        actionButton(ns("load"), "Загрузить данные",
+                     class = "btn-primary",
+                     icon = icon("upload"),
+                     style = "width: 100%; margin-bottom: 10px;"),
+        actionButton(ns("clear"), "Очистить данные",
+                     class = "btn-warning",
+                     icon = icon("trash"),
+                     style = "width: 100%;")
+      )
     ),
-    
-    mainPanel(
+    column(
       width = 9,
-      DT::dataTableOutput(ns("dataTable"))
+      div(class = "card-modern",
+        h4(icon("table"), "Просмотр данных"),
+        DT::dataTableOutput(ns("dataTable"))
+      )
     )
   )
 }

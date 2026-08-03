@@ -16,8 +16,13 @@ source("modules/researchModules/modelPredictionModule.R")
 source("modules/learnModules/mainLearnModule.R")
 
 create_ui <- function() {
+  css_content <- paste(readLines("www/custom.css", warn = FALSE), collapse = "\n")
   ui <- fluidPage(
-    titlePanel("Ensemble Trainer"),
+    tags$head(
+      tags$style(type = "text/css", HTML(css_content)),
+      tags$link(rel = "stylesheet", 
+                href = "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css")
+    ),
     uiOutput("main_ui")
   )
 }

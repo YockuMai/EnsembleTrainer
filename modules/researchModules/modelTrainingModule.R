@@ -11,12 +11,12 @@ modelTrainingUI <- function(id) {
       column(
         width = 12,
         div(
-          style = "margin-bottom: 20px;",
+          style = "margin-bottom: 20px; display: flex; gap: 10px; flex-wrap: wrap;",
           actionButton(
             inputId = ns("train_btn"),
             label = "Обучить выбранные модели",
             icon = icon("play"),
-            class = "btn-success btn-lg"
+            class = "btn-primary btn-lg"
           ),
           actionButton(
             inputId = ns("clear_btn"),

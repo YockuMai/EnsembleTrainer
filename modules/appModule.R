@@ -1,12 +1,22 @@
 appUI <- function(id) {
   ns <- NS(id)
   tagList(
-    div(style = "display: flex; justify-content: flex-end; 
-      margin-bottom: 20px;",
-      actionButton(ns("logout_btn"), "Выйти", class = "btn-danger")
-    ),
-    # Сюда рендерится контент в зависимости от режима
-    uiOutput(ns("content_area"))
+    div(class = "app-container",
+      div(class = "app-header",
+        div(class = "app-title",
+          div(class = "logo-icon",
+            icon("graduation-cap")
+          ),
+          h2("Ensemble Trainer")
+        ),
+        actionButton(ns("logout_btn"), "Выйти",
+                     class = "btn-danger",
+                     icon = icon("sign-out"))
+      ),
+      div(class = "app-content",
+        uiOutput(ns("content_area"))
+      )
+    )
   )
 }
 
@@ -34,27 +44,43 @@ appServer <- function(id, app_state) {
     output$content_area <- renderUI({
       mode <- current_mode()
       if (is.null(mode)) {
-        # Ничего не показываем или приветствие
-        div(style = "text-align: center; margin-top: 50px;",
-            h3("Выберите режим работы"))
-        # Кнопки выбора режима всегда присутствуют в DOM
-        div(style = "display: flex; gap: 20px; justify-content: center; margin: 50px 0;",
-            actionButton(ns("mode_learning"), "Режим обучения", 
-                         style = "width: 200px; height: 100px; font-size: 24px;"),
-            actionButton(ns("mode_research"), "Режим исследования",
-                         style = "width: 200px; height: 100px; font-size: 24px;")
+        tagList(
+          div(class = "welcome-section",
+            h1("Добро пожаловать!"),
+            p("Выберите режим работы для начала")
+          ),
+          div(class = "mode-selector",
+            div(class = "mode-card",
+              div(class = "mode-icon",
+                icon("graduation-cap")
+              ),
+              h3("Режим обучения"),
+              p("Изучите основы машинного обучения и ансамблевых методов"),
+              actionButton(ns("mode_learning"), "Начать обучение",
+                           class = "mode-btn")
+            ),
+            div(class = "mode-card",
+              div(class = "mode-icon",
+                icon("flask")
+              ),
+              h3("Режим исследования"),
+              p("Загрузите данные, настройте модели и проведите эксперименты"),
+              actionButton(ns("mode_research"), "Начать исследование",
+                           class = "mode-btn")
+            )
+          )
         )
       } else if (mode == "learning") {
         tagList(
-          div(style = "margin-bottom: 20px;",
-              actionButton(session$ns("back_to_modes"), "← Назад к выбору режима",
-                           class = "btn-secondary")
+          div(class = "back-btn",
+            actionButton(session$ns("back_to_modes"), "← Назад к выбору режима",
+                         class = "btn-secondary")
           ),
           learnUI()
         )
       } else if (mode == "research") {
         tagList(
-          div(style = "margin-bottom: 20px;",
+          div(class = "back-btn",
             actionButton(session$ns("back_to_modes"),
                          "← Назад к выбору режима",
                          class = "btn-secondary")

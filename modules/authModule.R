@@ -1,12 +1,33 @@
 authUI <- function(id) {
   ns <- NS(id)
   tagList(
-    textInput(ns("login_username"), "Логин"),
-    passwordInput(ns("login_password"), "Пароль"),
-    actionButton(ns("login_btn"), "Войти"),
-    actionButton(ns("register_btn"), "Зарегистрироваться"),
-    br(),
-    verbatimTextOutput(ns("login_message"))
+    div(class = "auth-container",
+      div(class = "auth-card",
+        div(class = "auth-logo",
+          div(class = "logo-icon",
+            icon("graduation-cap")
+          ),
+          h1("Ensemble Trainer"),
+          p("Платформа для обучения ансамблей моделей машинного обучения")
+        ),
+        div(
+          textInput(ns("login_username"), "Логин",
+                    placeholder = "Введите ваш логин"),
+          passwordInput(ns("login_password"), "Пароль",
+                        placeholder = "Введите ваш пароль"),
+          br(),
+          actionButton(ns("login_btn"), "Войти",
+                       class = "btn-primary btn-lg auth-btn",
+                       icon = icon("sign-in")),
+          actionButton(ns("register_btn"), "Зарегистрироваться",
+                       class = "btn-secondary btn-lg auth-btn",
+                       icon = icon("user-plus")),
+          div(class = "auth-message",
+            verbatimTextOutput(ns("login_message"))
+          )
+        )
+      )
+    )
   )
 }
 

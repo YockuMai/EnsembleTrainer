@@ -7,56 +7,71 @@ preprocessUI <- function(id) {
     tabPanel("Данные",
              tabsetPanel(type = "pills",
                          tabPanel("Просмотр",
-                                  #TODO: Предобработанные данные и их summary
-                                  h4("Предобработанные данные"),
-                                  DT::dataTableOutput(ns("data_overview")),
-                                  
-                                  htmlOutput(ns("data_info"))
+                                  div(class = "card-modern",
+                                    h4(icon("eye"), "Предобработанные данные"),
+                                    DT::dataTableOutput(ns("data_overview")),
+                                    br(),
+                                    htmlOutput(ns("data_info"))
+                                  )
                          ),
                          
                          tabPanel("Смена типа признаков",
-                                  fluidRow(
-                                    column(6,
-                                           div(style = "display: flex; justify-content: flex-start; align-items: center;",
-                                               h4("Числовые признаки"),
-                                               actionButton(ns("make_categorical"), "Сделать категориальными",
-                                                            style = "margin-left: 10px;")
-                                           ),
-                                           checkboxGroupInput(ns("numeric_cols_selected"), label = NULL, choices = NULL)
+                                  div(class = "card-modern",
+                                    h4(icon("random"), "Смена типа признаков"),
+                                    fluidRow(
+                                      column(6,
+                                             div(style = "display: flex; justify-content: flex-start; align-items: center;",
+                                                 h5("Числовые признаки"),
+                                                 actionButton(ns("make_categorical"), "Сделать категориальными",
+                                                              class = "btn-secondary",
+                                                              style = "margin-left: 10px;")
+                                             ),
+                                             checkboxGroupInput(ns("numeric_cols_selected"), label = NULL, choices = NULL)
+                                      ),
+                                      
+                                      column(6,
+                                             div(style = "display: flex; justify-content: flex-start; align-items: center;",
+                                                 h5("Категориальные признаки"),
+                                                 actionButton(ns("make_numeric"), "Сделать числовыми",
+                                                              class = "btn-secondary",
+                                                              style = "margin-left: 10px;")
+                                             ),
+                                             checkboxGroupInput(ns("factor_cols_selected"), label = NULL, choices = NULL)
+                                      )
                                     ),
                                     
-                                    column(6,
-                                           div(style = "display: flex; justify-content: flex-start; align-items: center;",
-                                               h4("Категориальные признаки"),
-                                               actionButton(ns("make_numeric"), "Сделать числовыми",
-                                                            style = "margin-left: 10px;")
-                                           ),
-                                           checkboxGroupInput(ns("factor_cols_selected"), label = NULL, choices = NULL)
-                                    )
-                                  ),
-                                  
-                                  uiOutput(ns("no_type_controls"))
+                                    uiOutput(ns("no_type_controls"))
+                                  )
                          ),
                          
                          tabPanel("Переименование столбцов",
-                                  uiOutput(ns("data_rename"))
+                                  div(class = "card-modern",
+                                    h4(icon("font"), "Переименование столбцов"),
+                                    uiOutput(ns("data_rename"))
+                                  )
                          ),
                          
                          tabPanel("Удаление столбцов",
-                                  uiOutput(ns("data_remove"))
+                                  div(class = "card-modern",
+                                    h4(icon("trash"), "Удаление столбцов"),
+                                    uiOutput(ns("data_remove"))
+                                  )
                          )
              )
     ),
     
     tabPanel("Обработка пропусков",
-             h3("Обработка пропущенных значений"),
-             # Содержимое для пропусков
-             uiOutput(ns("missing_values"))
+             div(class = "card-modern",
+               h4(icon("question-circle"), "Обработка пропущенных значений"),
+               uiOutput(ns("missing_values"))
+             )
     ),
     
     tabPanel("Обработка выбросов",
-             # Содержимое для выбросов
-             uiOutput(ns("outliers"))
+             div(class = "card-modern",
+               h4(icon("exclamation-triangle"), "Обработка выбросов"),
+               uiOutput(ns("outliers"))
+             )
     )
   )
   
@@ -256,12 +271,14 @@ preprocessServer <- function(id, session_data) {
       tagList(
         fluidRow(
           column(12,
-                 div(style = "display: flex; align-items: center;",
-                     h4("Признаки с неопределённым типом"),
+                 div(style = "display: flex; align-items: center; flex-wrap: wrap; gap: 10px;",
+                     h5("Признаки с неопределённым типом"),
                      div(
-                       actionButton(ns("make_categorical_no_type"), "Сделать категориальными"),
-                       actionButton(ns("make_numeric_no_type"), "Сделать числовыми"),
-                       style = "display: flex; gap: 10px; margin-left: 10px;"
+                       actionButton(ns("make_categorical_no_type"), "Сделать категориальными",
+                                    class = "btn-secondary"),
+                       actionButton(ns("make_numeric_no_type"), "Сделать числовыми",
+                                    class = "btn-secondary"),
+                       style = "display: flex; gap: 10px;"
                      )
                  ),
                  checkboxGroupInput(ns("no_type_cols_selected"), label = NULL, choices = no_type_cols)
@@ -298,10 +315,12 @@ preprocessServer <- function(id, session_data) {
     # ---- ПЕРЕИМЕНОВАНИЕ СТОЛБЦОВ ----
     output$data_rename <- renderUI({
       data <- current_data()
-      if (is.null(data)) return(div("Данные отсутствуют"))
+      if (is.null(data)) return(div(class = "alert alert-info", "Данные отсутствуют"))
       cols <- colnames(data)
       tagList(
-        actionButton(ns("save_names"), "Сохранить"),
+        actionButton(ns("save_names"), "Сохранить",
+                     class = "btn-primary",
+                     icon = icon("save")),
         br(), br(),
         lapply(cols, function(col) {
           fluidRow(
@@ -328,11 +347,13 @@ preprocessServer <- function(id, session_data) {
     # ---- УДАЛЕНИЕ СТОЛБЦОВ ----
     output$data_remove <- renderUI({
       data <- current_data()
-      if (is.null(data)) return(div("Данные отсутствуют"))
+      if (is.null(data)) return(div(class = "alert alert-info", "Данные отсутствуют"))
       cols <- colnames(data)
-      if (length(cols) == 0) return(div("Нет столбцов для удаления"))
+      if (length(cols) == 0) return(div(class = "alert alert-info", "Нет столбцов для удаления"))
       tagList(
-        actionButton(ns("remove_cols"), "Удалить выбранные"),
+        actionButton(ns("remove_cols"), "Удалить выбранные",
+                     class = "btn-danger",
+                     icon = icon("trash")),
         br(), br(),
         checkboxGroupInput(
           ns("cols_to_remove"),
@@ -372,7 +393,9 @@ preprocessServer <- function(id, session_data) {
                        "Заменить граничными значениями" = "replace",
                        "Удалить строки" = "delete"
                      )),
-        actionButton(ns("apply_outliers"), "Применить"),
+        actionButton(ns("apply_outliers"), "Применить",
+                     class = "btn-primary",
+                     icon = icon("check")),
         hr(),
         
         lapply(num_cols, function(col) {
@@ -449,7 +472,9 @@ preprocessServer <- function(id, session_data) {
                        "Удалить строки с пропусками" = "delete",
                        "Заполнить средним/модой" = "mean"
                      )),
-        actionButton(ns("apply_missing"), "Применить"),
+        actionButton(ns("apply_missing"), "Применить",
+                     class = "btn-primary",
+                     icon = icon("check")),
         hr(),
         
         lapply(all_cols, function(col) {
