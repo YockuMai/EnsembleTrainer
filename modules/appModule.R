@@ -72,7 +72,6 @@ appServer <- function(id, app_state) {
           save_user_data(app_state$user_id, current_data)
         })
       }
-      app_state$logged_in <- FALSE
       app_state$user_id <- NULL
       isolate({
         keys <- names(reactiveValuesToList(app_state$session_data))

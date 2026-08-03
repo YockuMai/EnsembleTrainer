@@ -22,7 +22,6 @@ authServer <- function(id, app_state) {
       if (res$success) {
         auth <- authenticate_user(input$login_username, input$login_password)
         if (auth$success) {
-          app_state$logged_in <- TRUE
           app_state$user_id <- auth$user_id
         }
       }
@@ -33,7 +32,6 @@ authServer <- function(id, app_state) {
       auth <- authenticate_user(input$login_username, input$login_password)
       output$login_message <- renderPrint(cat(auth$message))
       if (auth$success) {
-        app_state$logged_in <- TRUE
         app_state$user_id <- auth$user_id
       }
     })

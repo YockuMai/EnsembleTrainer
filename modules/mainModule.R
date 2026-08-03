@@ -27,14 +27,13 @@ create_server <- function() {
     init_db()
     
     app_state <- reactiveValues(
-      logged_in = FALSE,
       user_id = NULL,
       session_data = reactiveValues()  # единый контейнер
     )
 
     # --- Добавляем наблюдение за входом ---
     observe({
-      if (app_state$logged_in && !is.null(app_state$user_id)) {
+      if (!is.null(app_state$user_id)) {
         # Загружаем метаданные из SQLite
         saved_meta <- load_user_data(app_state$user_id)
         if (!is.null(saved_meta)) {
@@ -54,7 +53,7 @@ create_server <- function() {
     })
     
     output$main_ui <- renderUI({
-      if (app_state$logged_in) {
+      if (!is.null(app_state$user_id)) {
         appUI("main")
       } else {
         authUI("auth")

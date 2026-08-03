@@ -62,9 +62,6 @@ preprocessUI <- function(id) {
   
 }
 
-source("R/preprocess_functions.R")
-source("R/db_functions.R")   # для save_data_frame, load_data_frame, save_user_data
-
 preprocessServer <- function(id, session_data) {
   moduleServer(id, function(input, output, session) {
     
@@ -161,7 +158,8 @@ preprocessServer <- function(id, session_data) {
           save_user_data(user_id, session_data)
         }
         # current_data обновится через observe
-        showNotification("Предобработанные данные очищены", type = "message")
+        if (!is.null(session_data$user_id))
+          showNotification("Предобработанные данные очищены", type = "message")
       }
     }, ignoreNULL = FALSE)
     
