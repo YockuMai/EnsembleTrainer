@@ -38,12 +38,20 @@ authServer <- function(id, app_state) {
     
     # ---- Регистрация ----
     observeEvent(input$register_btn, {
+      # Запрет повторной авторизации, если пользователь уже в системе
+      if (auth$user_id %in% active_users()) {
+        output$login_message <- renderPrint(cat("Пользователь уже авторизован в системе"))
+        return()
+      }
       res <- register_user(input$login_username, input$login_password)
       output$login_message <- renderPrint(cat(res$message))
       if (res$success) {
         auth <- authenticate_user(input$login_username, input$login_password)
         if (auth$success) {
           app_state$user_id <- auth$user_id
+          # Добавляем пользователя в глобальный список активных
+          active_users(unique(c(active_users(), auth$user_id)))
+          change_page("modes")
         }
       }
     })
@@ -53,7 +61,15 @@ authServer <- function(id, app_state) {
       auth <- authenticate_user(input$login_username, input$login_password)
       output$login_message <- renderPrint(cat(auth$message))
       if (auth$success) {
+        # Запрет повторной авторизации, если пользователь уже в системе
+        if (auth$user_id %in% active_users()) {
+          output$login_message <- renderPrint(cat("Пользователь уже авторизован в системе"))
+          return()
+        }
         app_state$user_id <- auth$user_id
+        # Добавляем пользователя в глобальный список активных
+        active_users(unique(c(active_users(), auth$user_id)))
+        change_page("modes")
       }
     })
   })

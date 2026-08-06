@@ -518,6 +518,19 @@ table.dataTable tbody tr:hover {
 }
 
 /* =============================================================================
+   shiny.router
+   ============================================================================= */
+
+.router-page {
+  width: 100%;
+}
+
+.router-link {
+  cursor: pointer;
+  text-decoration: none;
+}
+
+/* =============================================================================
    Main app layout
    ============================================================================= */
 
@@ -538,6 +551,13 @@ table.dataTable tbody tr:hover {
   display: flex;
   align-items: center;
   gap: 10px;
+  cursor: pointer;
+  text-decoration: none;
+  color: inherit;
+}
+
+.app-header .app-title:hover {
+  opacity: 0.85;
 }
 
 .app-header .app-title .logo-icon {

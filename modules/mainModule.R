@@ -16,16 +16,56 @@ source("modules/researchModules/modelPredictionModule.R")
 
 source("modules/learnModules/mainLearnModule.R")
 
+# Глобальное хранилище активных пользователей (общее для всех сессий/вкладок)
+active_users <- reactiveVal(character(0))
+
+# Таймаут бездействия: 10 минут (в миллисекундах)
+IDLE_TIMEOUT_MS <- 10 * 60 * 1000
+
+# JS-скрипт для отслеживания бездействия пользователя
+idle_js <- sprintf("
+var idleTimer;
+function resetIdleTimer() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(function() {
+    Shiny.setInputValue('inactive', true, {priority: 'event'});
+  }, %d);
+}
+$(document).on('click mousemove keydown scroll touchstart', resetIdleTimer);
+resetIdleTimer();
+", IDLE_TIMEOUT_MS)
+
 create_ui <- function() {
   css_content <- paste(readLines("www/custom.css", warn = FALSE), collapse = "\n")
   ui <- fluidPage(
     tags$head(
       tags$style(type = "text/css", HTML(css_content)),
       tags$link(rel = "stylesheet", 
-                href = "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css")
+                href = "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css"),
+      tags$script(HTML(idle_js))
     ),
-    uiOutput("main_ui")
+    router_ui(
+      route("/", login_page()),
+      route("modes", modes_page()),
+      route("learning", learning_page()),
+      route("research", research_page())
+    )
   )
+}
+
+# ---- Общая процедура выхода из системы ----
+logout_user <- function(app_state) {
+  if (!is.null(app_state$user_id)) {
+    isolate({
+      current_data <- reactiveValuesToList(app_state$session_data)
+      save_user_data(app_state$user_id, current_data)
+    })
+    # Удаляем пользователя из глобального списка активных
+    active_users(setdiff(active_users(), app_state$user_id))
+  }
+  app_state$user_id <- NULL
+  isolate(clear_session_data(app_state$session_data))
+  change_page("/")
 }
 
 create_server <- function() {
@@ -36,7 +76,17 @@ create_server <- function() {
       user_id = NULL,
       session_data = reactiveValues()  # единый контейнер
     )
-
+    
+    # ---- Наблюдение за глобальным списком активных пользователей ----
+    # Если пользователь вышел в другой вкладке — выходим и здесь
+    observe({
+      uid <- app_state$user_id
+      if (!is.null(uid) && !(uid %in% active_users())) {
+        logout_user(app_state)
+        showNotification("Вы вышли из системы", type = "message")
+      }
+    })
+    
     # --- Добавляем наблюдение за входом ---
     observe({
       if (!is.null(app_state$user_id)) {
@@ -55,24 +105,63 @@ create_server <- function() {
       }
     })
     
-    output$main_ui <- renderUI({
-      if (!is.null(app_state$user_id)) {
-        appUI("main")
+    # ---- Сервер маршрутизации ----
+    router_server(root_page = "/")
+    
+    # ---- Защита маршрутов ----
+    observe({
+      page_path <- tryCatch(get_page(), error = function(e) NULL)
+      
+      if (is.null(app_state$user_id)) {
+        # Не авторизован — доступна только страница логина
+        if (!is.null(page_path) && page_path != "/") {
+          change_page("/")
+        }
       } else {
-        authUI("auth")
+        # Авторизован — запрещаем возврат на страницу логина
+        if (!is.null(page_path) && page_path == "/") {
+          change_page("modes")
+        }
+      }
+    })
+    
+    # ---- Автоматическое закрытие сессии при бездействии ----
+    observeEvent(input$inactive, {
+      if (!is.null(app_state$user_id)) {
+        logout_user(app_state)
+        showNotification("Сессия закрыта из-за бездействия", type = "warning")
       }
     })
     
     # ---- Модули (один раз) ----
     authServer("auth", app_state)
     
-    appServer("main", app_state) 
-    
     loadDataServer("load", app_state$session_data)
     preprocessServer("preprocess", app_state$session_data)
     modelParamsServer("model_params", app_state$session_data)
     modelTrainingServer("model_training", app_state$session_data)
     predictionServer("prediction", app_state$session_data)
+    
+    # ---- Обработчики навигации ----
+    # Иконка "Ensemble Trainer" возвращает на страницу выбора режима
+    observeEvent(input$home_btn, {
+      change_page("modes")
+    })
+    
+    # Кнопки выбора режима
+    observeEvent(input$mode_learning, {
+      change_page("learning")
+    })
+    
+    observeEvent(input$mode_research, {
+      change_page("research")
+    })
+    
+    # Обработка выхода
+    observeEvent(input$logout_btn, {
+      logout_user(app_state)
+      showNotification("Вы вышли из системы", type = "message")
+    })
     
     # ---- Автосохранение ----
     debounced_data <- reactive({
@@ -91,6 +180,8 @@ create_server <- function() {
         isolate({
           final_data <- reactiveValuesToList(app_state$session_data)
           save_user_data(app_state$user_id, final_data)
+          # Удаляем пользователя из глобального списка активных
+          active_users(setdiff(active_users(), app_state$user_id))
         })
       }
     })
