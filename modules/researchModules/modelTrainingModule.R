@@ -37,6 +37,86 @@ modelTrainingUI <- function(id) {
 }
 
 # -----------------------------------------------------------------------------
+# Функция фонового обучения (выполняется в воркере)
+# -----------------------------------------------------------------------------
+bg_train <- function(train_path, test_path, target, params_list, user_id,
+                     ordered_models, n_workers, result_path) {
+  # Загружаем общие утилиты (определяет load_worker_environment в воркере)
+  source("R/shared_utils.R")
+  
+  # Загружаем данные
+  train_data <- readRDS(train_path)
+  test_data <- readRDS(test_path)
+  
+  # Создаём внутренний кластер для параллельного обучения
+  inner_cl <- parallel::makeCluster(n_workers, type = "PSOCK")
+  
+  # Загружаем библиотеки во внутренних воркерах
+  parallel::clusterEvalQ(inner_cl, {
+    source("R/shared_utils.R")
+    load_worker_environment()
+  })
+  
+  # Экспортируем данные во внутренние воркеры
+  parallel::clusterExport(inner_cl,
+    c("train_path", "test_path", "target", "params_list", "user_id"),
+    envir = environment())
+  
+  # Параллельное обучение через clusterApplyLB
+  # Стекинг последним — начнётся когда освободится воркер
+  raw_results <- parallel::clusterApplyLB(inner_cl, ordered_models, function(model_id) {
+    train_data <- readRDS(train_path)
+    test_data <- readRDS(test_path)
+    params <- params_list$params[[model_id]]
+    
+    if (is.null(params)) {
+      return(list(model_id = model_id, success = FALSE, error = "Параметры не найдены"))
+    }
+    
+    tryCatch({
+      if (model_id == "stack") {
+        res <- train_stacking(params, train_data, test_data, target)
+      } else {
+        res <- train_single_model(model_id, params, train_data, test_data, target)
+      }
+      
+      model_path <- save_model(res$model, user_id, model_id)
+      
+      result_list <- list(
+        model_id = model_id,
+        model_path = model_path,
+        metrics = res$metrics,
+        params = params,
+        class = res$class,
+        label = res$label,
+        success = TRUE
+      )
+      
+      rm(train_data, test_data)
+      gc()
+      
+      result_list
+    }, error = function(e) {
+      rm(train_data, test_data)
+      gc()
+      list(model_id = model_id, success = FALSE, error = e$message)
+    })
+  })
+  
+  # Останавливаем внутренний кластер
+  parallel::stopCluster(inner_cl)
+  
+  # Удаляем временные файлы данных
+  unlink(train_path)
+  unlink(test_path)
+  
+  # Сохраняем результаты в файл-сигнал
+  saveRDS(raw_results, result_path)
+  
+  "done"
+}
+
+# -----------------------------------------------------------------------------
 # Серверная часть модуля обучения
 # -----------------------------------------------------------------------------
 
@@ -123,7 +203,6 @@ modelTrainingServer <- function(id, session_data) {
     # ---- Обработчик отмены обучения ----
     observeEvent(input$cancel_btn, {
       # Принудительно убиваем все Rscript-процессы (PSOCK воркеры)
-      # Основной процесс Shiny работает как R.exe / Rterm.exe, не Rscript.exe
       tryCatch({
         system("taskkill /F /IM Rscript.exe", intern = FALSE,
                show.output.on.console = FALSE)
@@ -263,12 +342,7 @@ modelTrainingServer <- function(id, session_data) {
       req(user_id)
       
       # Загружаем данные
-      df <- NULL
-      if (!is.null(session_data$preprocess_path) && file.exists(session_data$preprocess_path)) {
-        df <- load_data_frame(session_data$preprocess_path)
-      } else if (!is.null(session_data$original_data_path) && file.exists(session_data$original_data_path)) {
-        df <- load_data_frame(session_data$original_data_path)
-      }
+      df <- load_current_data(session_data)
       req(df, session_data$model_params)
       
       params_list <- session_data$model_params
@@ -333,24 +407,8 @@ modelTrainingServer <- function(id, session_data) {
       
       # Загружаем библиотеки и исходники в воркере
       parallel::clusterEvalQ(cl, {
-        library(caret)
-        library(randomForest)
-        library(xgboost)
-        library(gbm)
-        library(e1071)
-        library(rpart)
-        library(nnet)
-        library(ranger)
-        library(adabag)
-        library(ada)
-        library(kknn)
-        library(MASS)
-        library(pROC)
-        
-        source("R/utils.R")
-        source("R/model_trainers.R")
-        source("R/stacking_utils.R")
-        source("R/db_functions.R")
+        source("R/shared_utils.R")
+        load_worker_environment()
       })
       
       # Экспортируем данные в воркер
@@ -365,99 +423,6 @@ modelTrainingServer <- function(id, session_data) {
       
       # Экспортируем количество воркеров
       parallel::clusterExport(cl, "n_workers", envir = environment())
-      
-      # Функция, которая выполняется в фоновом воркере
-      # Она запускает свой собственный parallel-кластер для распараллеливания
-      # Результаты сохраняет в result_path (файловый сигнал завершения)
-      bg_train <- function(train_path, test_path, target, params_list, user_id,
-                          ordered_models, n_workers, result_path) {
-        # Загружаем данные
-        train_data <- readRDS(train_path)
-        test_data <- readRDS(test_path)
-        
-        # Создаём внутренний кластер для параллельного обучения
-        inner_cl <- parallel::makeCluster(n_workers, type = "PSOCK")
-        
-        # Загружаем библиотеки во внутренних воркерах
-        parallel::clusterEvalQ(inner_cl, {
-          library(caret)
-          library(randomForest)
-          library(xgboost)
-          library(gbm)
-          library(e1071)
-          library(rpart)
-          library(nnet)
-          library(ranger)
-          library(adabag)
-          library(ada)
-          library(kknn)
-          library(MASS)
-          library(pROC)
-          
-          source("R/utils.R")
-          source("R/model_trainers.R")
-          source("R/stacking_utils.R")
-          source("R/db_functions.R")
-        })
-        
-        # Экспортируем данные во внутренние воркеры
-        parallel::clusterExport(inner_cl,
-          c("train_path", "test_path", "target", "params_list", "user_id"),
-          envir = environment())
-        
-        # Параллельное обучение через clusterApplyLB
-        # Стекинг последним — начнётся когда освободится воркер
-        raw_results <- parallel::clusterApplyLB(inner_cl, ordered_models, function(model_id) {
-          train_data <- readRDS(train_path)
-          test_data <- readRDS(test_path)
-          params <- params_list$params[[model_id]]
-          
-          if (is.null(params)) {
-            return(list(model_id = model_id, success = FALSE, error = "Параметры не найдены"))
-          }
-          
-          tryCatch({
-            if (model_id == "stack") {
-              res <- train_stacking(params, train_data, test_data, target)
-            } else {
-              res <- train_single_model(model_id, params, train_data, test_data, target)
-            }
-            
-            model_path <- save_model(res$model, user_id, model_id)
-            
-            result_list <- list(
-              model_id = model_id,
-              model_path = model_path,
-              metrics = res$metrics,
-              params = params,
-              class = res$class,
-              label = res$label,
-              success = TRUE
-            )
-            
-            rm(train_data, test_data)
-            gc()
-            
-            result_list
-          }, error = function(e) {
-            rm(train_data, test_data)
-            gc()
-            list(model_id = model_id, success = FALSE, error = e$message)
-          })
-        })
-        
-        # Останавливаем внутренний кластер
-        parallel::stopCluster(inner_cl)
-        
-        # Удаляем временные файлы данных
-        unlink(train_path)
-        unlink(test_path)
-        
-        # Сохраняем результаты в файл-сигнал
-        saveRDS(raw_results, result_path)
-        
-        "done"
-      }
       
       # Отправляем задачу воркеру (неблокирующий вызов через sendCall)
       parallel:::sendCall(cl[[1]], bg_train, list(

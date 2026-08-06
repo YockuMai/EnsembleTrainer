@@ -24,7 +24,7 @@ predictionUI <- function(id) {
       column(
         width = 8,
         div(class = "card-modern",
-          h4(icon("keyboard-o"), "Введите значения признаков"),
+          h4(icon("keyboard"), "Введите значения признаков"),
           uiOutput(ns("inputs_panel"))
         )
       )
@@ -38,13 +38,7 @@ predictionServer <- function(id, session_data) {
     
     # ---- Данные для полей ввода ----
     prediction_data <- reactive({
-      df <- NULL
-      if (!is.null(session_data$preprocess_path) && file.exists(session_data$preprocess_path)) {
-        df <- load_data_frame(session_data$preprocess_path)
-      } else if (!is.null(session_data$original_data_path) && file.exists(session_data$original_data_path)) {
-        df <- load_data_frame(session_data$original_data_path)
-      }
-      df
+      load_current_data(session_data)
     }) %>% bindEvent(
       session_data$original_data_path,
       session_data$preprocess_path,

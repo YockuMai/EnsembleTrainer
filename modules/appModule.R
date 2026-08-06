@@ -99,10 +99,7 @@ appServer <- function(id, app_state) {
         })
       }
       app_state$user_id <- NULL
-      isolate({
-        keys <- names(reactiveValuesToList(app_state$session_data))
-        for (key in keys) app_state$session_data[[key]] <- NULL
-      })
+      isolate(clear_session_data(app_state$session_data))
       showNotification("Вы вышли из системы", type = "message")
     })
   })

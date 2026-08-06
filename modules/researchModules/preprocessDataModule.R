@@ -86,16 +86,8 @@ preprocessServer <- function(id, session_data) {
     current_data <- reactiveVal(NULL)
     
     # ---- Наблюдатель за изменением путей ----
-    # Срабатывает при изменении original_data_path или preprocess_path,
-    # загружает данные с диска и помещает в current_data
     observe({
-      # Сначала пытаемся загрузить предобработанные
-      path <- NULL
-      if (!is.null(session_data$preprocess_path) && file.exists(session_data$preprocess_path)) {
-        path <- session_data$preprocess_path
-      } else if (!is.null(session_data$original_data_path) && file.exists(session_data$original_data_path)) {
-        path <- session_data$original_data_path
-      }
+      path <- get_current_data_path(session_data)
       
       if (!is.null(path)) {
         tryCatch({
@@ -106,7 +98,6 @@ preprocessServer <- function(id, session_data) {
           current_data(NULL)
         })
       } else {
-        # Нет данных – сбрасываем
         current_data(NULL)
       }
     }) %>% bindEvent(
@@ -122,13 +113,9 @@ preprocessServer <- function(id, session_data) {
         showNotification("Ошибка: пользователь не идентифицирован", type = "error")
         return(NULL)
       }
-      # Сохраняем датафрейм в FST
       fst_path <- save_data_frame(df, user_id, "preprocess")
-      # Обновляем путь в session_data
       session_data$preprocess_path <- fst_path
-      # Обновляем метаданные в SQLite
       save_user_data(user_id, session_data)
-      # Возвращаем путь
       fst_path
     }
     
@@ -141,17 +128,13 @@ preprocessServer <- function(id, session_data) {
       }
       tryCatch({
         new_data <- transform_func(data, ...)
-        # Проверяем, что результат не пустой
         if (is.null(new_data) || nrow(new_data) == 0) {
           showNotification("Результат обработки пуст", type = "warning")
           return()
         }
-        # Сохраняем на диск
         save_current_data(new_data)
-        # Обновляем current_data (чтобы UI обновился)
         current_data(new_data)
         showNotification(success_msg, type = "message")
-        # Освобождаем память
         rm(new_data, data); gc()
       }, error = function(e) {
         showNotification(paste("Ошибка:", e$message), type = "error")
@@ -161,18 +144,15 @@ preprocessServer <- function(id, session_data) {
     # ---- Очистка предобработанных данных при удалении оригинальных ----
     observeEvent(session_data$original_data_path, {
       if (is.null(session_data$original_data_path)) {
-        # Удаляем файл предобработки, если он есть
         prep_path <- session_data$preprocess_path
         if (!is.null(prep_path) && file.exists(prep_path)) {
           file.remove(prep_path)
         }
         session_data$preprocess_path <- NULL
-        # Обновляем БД
         user_id <- session_data$user_id
         if (!is.null(user_id)) {
           save_user_data(user_id, session_data)
         }
-        # current_data обновится через observe
         if (!is.null(session_data$user_id))
           showNotification("Предобработанные данные очищены", type = "message")
       }
@@ -190,29 +170,7 @@ preprocessServer <- function(id, session_data) {
           )
         )
       }
-      datatable(
-        data,
-        options = list(
-          pageLength = 10,
-          scrollX = TRUE,
-          searching = TRUE,
-          ordering = TRUE,
-          language = list(
-            search = "Поиск:",
-            lengthMenu = "Показать _MENU_ записей",
-            info = "Показаны _START_ до _END_ из _TOTAL_ записей",
-            infoEmpty = "Нет данных",
-            infoFiltered = "(отфильтровано из _MAX_ записей)",
-            paginate = list(
-              'first' = "Первая",
-              'last' = "Последняя",
-              'next' = "Следующая",
-              'previous' = "Предыдущая"
-            )
-          )
-        ),
-        rownames = FALSE
-      )
+      datatable(data, options = dt_options(), rownames = FALSE)
     })
     
     # ---- ИНФОРМАЦИЯ О ДАННЫХ ----

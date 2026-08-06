@@ -1,4 +1,4 @@
-source("R/data_load_functions.R")   # теперь используем функциональные функции
+source("R/data_load_functions.R")
 
 loadDataUI <- function(id) {
   ns <- NS(id)
@@ -70,10 +70,6 @@ loadDataServer <- function(id, session_data) {
         rm(df)
         gc()
         
-        # Обновляем метаданные в SQLite (через save_user_data)
-        # Можно сделать через автосохранение, но для надёжности вызовем явно
-        save_user_data(user_id, session_data)
-        
         sep_display <- switch(res$sep,
                               ";"="точка с запятой",
                               ","="запятая",
@@ -102,18 +98,7 @@ loadDataServer <- function(id, session_data) {
     output$dataTable <- DT::renderDT({
       df <- get_original_data()
       req(df)
-      datatable(df, options = list(
-        pageLength = 10, scrollX = TRUE, searching = TRUE, ordering = TRUE,
-        language = list(
-          search = "Поиск:",
-          lengthMenu = "Показать _MENU_ записей",
-          info = "Показаны _START_ до _END_ из _TOTAL_ записей",
-          infoEmpty = "Нет данных",
-          infoFiltered = "(отфильтровано из _MAX_ записей)",
-          paginate = list('first'="Первая", 'last'="Последняя",
-                          'next'="Следующая", 'previous'="Предыдущая")
-        )
-      ), rownames = FALSE)
+      datatable(df, options = dt_options(), rownames = FALSE)
     })
   })
 }

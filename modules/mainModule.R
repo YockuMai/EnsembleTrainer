@@ -1,5 +1,6 @@
 source("R/db_functions.R")
 source("R/utils.R")
+source("R/shared_utils.R")
 source("R/model_trainers.R")
 source("R/stacking_utils.R")
 
@@ -50,10 +51,7 @@ create_server <- function() {
         app_state$session_data$user_id <- app_state$user_id
       } else {
         # При выходе очищаем session_data
-        isolate({
-          keys <- names(reactiveValuesToList(app_state$session_data))
-          for (key in keys) app_state$session_data[[key]] <- NULL
-        })
+        isolate(clear_session_data(app_state$session_data))
       }
     })
     
@@ -78,18 +76,18 @@ create_server <- function() {
     
     # ---- Автосохранение ----
     debounced_data <- reactive({
-      req(app_state$logged_in)
+      req(app_state$user_id)
       reactiveValuesToList(app_state$session_data)
     }) %>% debounce(2000)
     
     observeEvent(debounced_data(), {
-      req(app_state$logged_in, app_state$user_id)
+      req(app_state$user_id)
       save_user_data(app_state$user_id, debounced_data())
     }, ignoreInit = TRUE)
     
     # ---- Сохранение при закрытии ----
     session$onSessionEnded(function() {
-      if (isolate(app_state$logged_in) && !is.null(isolate(app_state$user_id))) {
+      if (!is.null(isolate(app_state$user_id))) {
         isolate({
           final_data <- reactiveValuesToList(app_state$session_data)
           save_user_data(app_state$user_id, final_data)

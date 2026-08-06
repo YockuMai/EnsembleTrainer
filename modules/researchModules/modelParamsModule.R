@@ -2,6 +2,7 @@
 
 # =============================================================================
 # Модуль настройки параметров моделей (только UI + сохранение параметров)
+# Константы stackable_models, model_names, all_model_choices определены в R/shared_utils.R
 # =============================================================================
 
 params_model <- function() {
@@ -25,24 +26,10 @@ params_model <- function() {
   )
 }
 
-stackable_models <- c(
-  "Случайный лес" = "rf", "Extra Trees" = "et", "XGBoost" = "xgb",
-  "AdaBoost" = "ada", "Логистическая регрессия" = "glm",
-  "Наивный Байес" = "nb", "GBM" = "gbm", "Дерево решений" = "rpart",
-  "k-NN" = "knn", "ЛДА" = "lda"
-)
-
-model_names <- c(
-  "rf" = "Случайный лес", "et" = "Extra Trees", "gbm" = "GBM",
-  "xgb" = "XGBoost", "ada" = "AdaBoost", "stack" = "Стекинг",
-  "glm" = "Логистическая регрессия", "knn" = "k-NN",
-  "rpart" = "Дерево решений", "nb" = "Наивный Байес", "lda" = "ЛДА"
-)
-
 # =============================================================================
 # Функции рендеринга параметров для каждой модели
-# =============================================================================
 # Каждая принимает: ns, prefix (строка перед именем параметра), params, n_features
+# =============================================================================
 
 render_rf_params <- function(ns, prefix, params, n_features = 50) {
   max_mtry <- max(1, n_features)
@@ -182,7 +169,7 @@ modelParamsUI <- function(id) {
     fluidRow(
       column(width = 3,
         div(class = "card-modern",
-          h4(icon("check-square-o"), "Выберите модели"),
+          h4(icon("check-square"), "Выберите модели"),
           uiOutput(ns("models_checkbox_ui")),
           hr(),
           uiOutput(ns("target_var_ui")),
@@ -214,11 +201,9 @@ modelParamsServer <- function(id, session_data) {
     })
     
     get_current_data <- function() {
-      if (!is.null(session_data$preprocess_path) && file.exists(session_data$preprocess_path))
-        return(load_data_frame(session_data$preprocess_path))
-      if (!is.null(session_data$original_data_path) && file.exists(session_data$original_data_path))
-        return(load_data_frame(session_data$original_data_path))
-      return(NULL)
+      path <- get_current_data_path(session_data)
+      if (is.null(path)) return(NULL)
+      load_data_frame(path)
     }
     
     data_reactive <- reactive({ get_current_data() }) %>% bindEvent(
@@ -228,10 +213,7 @@ modelParamsServer <- function(id, session_data) {
     output$models_checkbox_ui <- renderUI({
       req(session_data$model_params)
       checkboxGroupInput(ns("models_selected"), NULL,
-        choices = c("Случайный лес" = "rf", "Extra Trees" = "et", "GBM" = "gbm",
-                    "XGBoost" = "xgb", "AdaBoost" = "ada", "Стекинг" = "stack",
-                    "Логистическая регрессия" = "glm", "k-ближайшие соседи" = "knn",
-                    "Дерево решений" = "rpart", "Наивный Байес" = "nb", "ЛДА" = "lda"),
+        choices = all_model_choices,
         selected = session_data$model_params$selected_models)
     })
     
@@ -274,7 +256,6 @@ modelParamsServer <- function(id, session_data) {
     })
     
     # ---- Параметры обычных моделей ----
-    # prefix = model_id + "_" чтобы ID совпадали с observer-ами (rf_ntree, et_mtry, ...)
     output$params_rf    <- renderUI({ render_model_params(ns, "rf_",    "rf",    session_data$model_params$params$rf,    get_n_features()) })
     output$params_et    <- renderUI({ render_model_params(ns, "et_",    "et",    session_data$model_params$params$et,    get_n_features()) })
     output$params_gbm   <- renderUI({ render_model_params(ns, "gbm_",   "gbm",   session_data$model_params$params$gbm,   get_n_features()) })
@@ -333,32 +314,41 @@ modelParamsServer <- function(id, session_data) {
     observeEvent(input$target_var,  { session_data$model_params$target_var <- input$target_var })
     observeEvent(input$train_ratio, { session_data$model_params$train_ratio <- input$train_ratio })
     
-    # Параметры обычных моделей
-    observeEvent(input$rf_mtry,     { session_data$model_params$params$rf$mtry <- input$rf_mtry })
-    observeEvent(input$rf_nodesize, { session_data$model_params$params$rf$nodesize <- input$rf_nodesize })
-    observeEvent(input$rf_ntree,    { session_data$model_params$params$rf$ntree <- input$rf_ntree })
-    observeEvent(input$rf_maxnodes, { session_data$model_params$params$rf$maxnodes <- input$rf_maxnodes })
-    observeEvent(input$rf_replace,  { session_data$model_params$params$rf$replace <- as.logical(input$rf_replace) })
-    observeEvent(input$et_mtry,     { session_data$model_params$params$et$mtry <- input$et_mtry })
-    observeEvent(input$et_nodesize, { session_data$model_params$params$et$nodesize <- input$et_nodesize })
-    observeEvent(input$et_ntree,    { session_data$model_params$params$et$ntree <- input$et_ntree })
-    observeEvent(input$gbm_n.trees, { session_data$model_params$params$gbm$n.trees <- input$gbm_n.trees })
-    observeEvent(input$gbm_interaction.depth, { session_data$model_params$params$gbm$interaction.depth <- input$gbm_interaction.depth })
-    observeEvent(input$gbm_shrinkage, { session_data$model_params$params$gbm$shrinkage <- input$gbm_shrinkage })
-    observeEvent(input$xgb_nrounds,   { session_data$model_params$params$xgb$nrounds <- input$xgb_nrounds })
-    observeEvent(input$xgb_max_depth, { session_data$model_params$params$xgb$max_depth <- input$xgb_max_depth })
-    observeEvent(input$xgb_eta,       { session_data$model_params$params$xgb$eta <- input$xgb_eta })
-    observeEvent(input$xgb_subsample, { session_data$model_params$params$xgb$subsample <- input$xgb_subsample })
-    observeEvent(input$ada_mfinal,    { session_data$model_params$params$ada$mfinal <- input$ada_mfinal })
-    observeEvent(input$ada_maxdepth,  { session_data$model_params$params$ada$maxdepth <- input$ada_maxdepth })
-    observeEvent(input$ada_coeflearn, { session_data$model_params$params$ada$coeflearn <- input$ada_coeflearn })
-    observeEvent(input$glm_maxit,     { session_data$model_params$params$glm$maxit <- input$glm_maxit })
-    observeEvent(input$knn_k,         { session_data$model_params$params$knn$k <- input$knn_k })
-    observeEvent(input$rpart_cp,      { session_data$model_params$params$rpart$cp <- input$rpart_cp })
-    observeEvent(input$rpart_maxdepth,{ session_data$model_params$params$rpart$maxdepth <- input$rpart_maxdepth })
-    observeEvent(input$nb_fL,         { session_data$model_params$params$nb$fL <- input$nb_fL })
+    # Списки параметров для генерации observer-ов
+    model_param_defs <- list(
+      rf = c("ntree", "mtry", "nodesize", "maxnodes", "replace"),
+      et = c("ntree", "mtry", "nodesize"),
+      gbm = c("n.trees", "interaction.depth", "shrinkage"),
+      xgb = c("nrounds", "max_depth", "eta", "subsample"),
+      ada = c("mfinal", "maxdepth", "coeflearn"),
+      glm = c("maxit"),
+      knn = c("k"),
+      rpart = c("cp", "maxdepth"),
+      nb = c("fL")
+    )
     
-    # Стекинг
+    # Параметры обычных моделей (генерация observer-ов через циклы)
+    for (.model_id in names(model_param_defs)) {
+      for (.param_name in model_param_defs[[.model_id]]) {
+        local({
+          .mid <- .model_id
+          .pname <- .param_name
+          .input_id <- paste0(.mid, "_", .pname)
+          observeEvent(input[[.input_id]], {
+            val <- input[[.input_id]]
+            if (!is.null(val)) {
+              if (.pname == "replace") {
+                session_data$model_params$params[[.mid]][[.pname]] <- as.logical(val)
+              } else {
+                session_data$model_params$params[[.mid]][[.pname]] <- val
+              }
+            }
+          }, ignoreNULL = TRUE, ignoreInit = TRUE)
+        })
+      }
+    }
+    
+    # Стекинг: выбор базовых моделей и метамодели
     observeEvent(input$stack_base_models, {
       old_base <- session_data$model_params$params$stack$base_models %||% character(0)
       new_base <- input$stack_base_models
@@ -373,12 +363,10 @@ modelParamsServer <- function(id, session_data) {
     
     observeEvent(input$stack_meta_model, {
       session_data$model_params$params$stack$meta_model <- input$stack_meta_model
-      # Всегда переинициализируем параметры для новой метамодели
-      # (у разных моделей разные наборы параметров)
       session_data$model_params$params$stack$meta_params <- params_model()[[input$stack_meta_model]] %||% list()
     })
     
-    # Параметры базовых моделей стекинга
+    # Параметры базовых моделей стекинга (префикс "stack_<model>_")
     stack_param_defs <- list(
       c("rf", "ntree"), c("rf", "mtry"), c("rf", "nodesize"), c("rf", "maxnodes"), c("rf", "replace"),
       c("et", "ntree"), c("et", "mtry"), c("et", "nodesize"),
@@ -388,10 +376,10 @@ modelParamsServer <- function(id, session_data) {
       c("glm", "maxit"), c("knn", "k"), c("rpart", "cp"), c("rpart", "maxdepth"), c("nb", "fL")
     )
     
-    for (def in stack_param_defs) {
+    for (.def in stack_param_defs) {
       local({
-        .bm <- def[1]
-        .pname <- def[2]
+        .bm <- .def[1]
+        .pname <- .def[2]
         .input_id <- paste0("stack_", .bm, "_", .pname)
         observeEvent(input[[.input_id]], {
           val <- input[[.input_id]]
@@ -415,9 +403,9 @@ modelParamsServer <- function(id, session_data) {
       c("maxit"), c("k"), c("cp"), c("fL"), c("minsplit")
     )
     
-    for (def in meta_param_defs) {
+    for (.def in meta_param_defs) {
       local({
-        .pname <- def[1]
+        .pname <- .def[1]
         .input_id <- paste0("stack_meta_", .pname)
         observeEvent(input[[.input_id]], {
           val <- input[[.input_id]]
