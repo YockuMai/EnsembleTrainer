@@ -292,7 +292,7 @@ modelTrainingServer <- function(id, session_data) {
               )
               
               results_all[[res$model_id]] <- data.frame(
-                Model = res$label,
+                Model = ifelse(is.na(model_names[res$model_id]), res$label, model_names[res$model_id]),
                 Accuracy = res$metrics["Accuracy"],
                 Precision = res$metrics["Precision"],
                 Recall = res$metrics["Recall"],

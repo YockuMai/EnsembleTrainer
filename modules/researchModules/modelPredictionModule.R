@@ -92,12 +92,14 @@ predictionServer <- function(id, session_data) {
       if (is.null(models) || length(models) == 0) {
         return(div(class = "alert alert-info", "Нет обученных моделей"))
       }
-      model_names <- names(models)
+      model_ids <- names(models)
+      display_names <- ifelse(is.na(model_names[model_ids]), model_ids, model_names[model_ids])
+      choices <- setNames(model_ids, display_names)
       selectInput(
         inputId = ns("selected_model"),
         label = "Модель",
-        choices = model_names,
-        selected = model_names[1],
+        choices = choices,
+        selected = model_ids[1],
         selectize = FALSE
       )
     })
