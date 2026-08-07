@@ -23,7 +23,7 @@ active_users <- reactiveVal(character(0))
 login_info <- reactiveVal(NULL)
 
 # Таймаут бездействия: 10 минут (в миллисекундах)
-IDLE_TIMEOUT_MS <- 1 * 60 * 1000
+IDLE_TIMEOUT_MS <- 10 * 60 * 1000
 
 # JS-скрипт для отслеживания бездействия пользователя
 idle_js <- sprintf("

@@ -74,11 +74,15 @@ bg_train <- function(train_path, test_path, target, params_list, user_id,
     }
     
     tryCatch({
+      start_time <- Sys.time()
+      
       if (model_id == "stack") {
         res <- train_stacking(params, train_data, test_data, target)
       } else {
         res <- train_single_model(model_id, params, train_data, test_data, target)
       }
+      
+      train_time <- as.numeric(difftime(Sys.time(), start_time, units = "secs"))
       
       model_path <- save_model(res$model, user_id, model_id)
       
@@ -89,6 +93,7 @@ bg_train <- function(train_path, test_path, target, params_list, user_id,
         params = params,
         class = res$class,
         label = res$label,
+        train_time = train_time,
         success = TRUE
       )
       
@@ -288,7 +293,9 @@ modelTrainingServer <- function(id, session_data) {
                 path = res$model_path,
                 metrics = res$metrics,
                 params = res$params,
-                class = res$class
+                class = res$class,
+                train_time = res$train_time %||% NA,
+                confusion = attr(res$metrics, "confusion")
               )
               
               results_all[[res$model_id]] <- data.frame(
@@ -297,7 +304,11 @@ modelTrainingServer <- function(id, session_data) {
                 Precision = res$metrics["Precision"],
                 Recall = res$metrics["Recall"],
                 F1 = res$metrics["F1"],
-                AUC = res$metrics["AUC"],
+                ROC_AUC = res$metrics["ROC_AUC"],
+                PR_AUC = res$metrics["PR_AUC"],
+                LogLoss = res$metrics["LogLoss"],
+                Kappa = res$metrics["Kappa"],
+                TrainTime = round(res$train_time %||% NA, 2),
                 stringsAsFactors = FALSE
               )
             } else {
@@ -449,12 +460,36 @@ modelTrainingServer <- function(id, session_data) {
       if (is.null(res)) {
         return(div(class = "alert alert-info", "Результаты обучения появятся здесь после нажатия кнопки."))
       }
+      
+      # Матрицы ошибок для каждой модели
+      confusion_blocks <- list()
+      if (!is.null(session_data$trained_models) && length(session_data$trained_models) > 0) {
+        for (mid in names(session_data$trained_models)) {
+          meta <- session_data$trained_models[[mid]]
+          cm <- meta$confusion
+          if (!is.null(cm)) {
+            model_label <- ifelse(is.na(model_names[mid]), meta$label %||% mid, model_names[mid])
+            confusion_blocks[[mid]] <- div(
+              class = "card-modern",
+              style = "margin-top: 16px;",
+              h5(icon("table"), paste("Матрица ошибок —", model_label)),
+              DT::renderDT({
+                DT::datatable(as.data.frame.matrix(cm),
+                              options = list(pageLength = 10, scrollX = TRUE, ordering = FALSE),
+                              rownames = TRUE)
+              })
+            )
+          }
+        }
+      }
+      
       tagList(
         h4("Результаты обучения моделей"),
         DT::renderDT({
           DT::datatable(res, options = list(pageLength = 10, scrollX = TRUE, ordering = TRUE),
                         rownames = FALSE)
-        })
+        }),
+        if (length(confusion_blocks) > 0) confusion_blocks
       )
     })
     

@@ -6,6 +6,19 @@
 # Расчёт метрик классификации
 # =============================================================================
 
+# PR-AUC (площадь под кривой precision-recall) через трапеции
+pr_auc <- function(bin_true, scores) {
+  ord <- order(scores, decreasing = TRUE)
+  bin_true <- bin_true[ord]
+  tp <- cumsum(bin_true)
+  fp <- cumsum(1 - bin_true)
+  precision <- tp / (tp + fp)
+  recall <- tp / sum(bin_true)
+  if (length(precision) < 2 || sum(bin_true) == 0) return(NA)
+  auc <- sum(diff(recall) * (precision[-1] + precision[-length(precision)]) / 2)
+  auc
+}
+
 calc_metrics <- function(probs, true) {
   classes <- levels(true)
   pred <- classes[apply(probs, 1, which.max)]
@@ -25,15 +38,36 @@ calc_metrics <- function(probs, true) {
   macro_f1 <- mean(f1)
   
   auc_vals <- numeric(length(classes))
+  pr_auc_vals <- numeric(length(classes))
   for (i in seq_along(classes)) {
     bin_true <- as.numeric(true == classes[i])
     if (length(unique(bin_true)) == 2) {
       auc_vals[i] <- pROC::auc(bin_true, probs[, i])
-    } else auc_vals[i] <- NA
+      pr_auc_vals[i] <- pr_auc(bin_true, probs[, i])
+    } else {
+      auc_vals[i] <- NA
+      pr_auc_vals[i] <- NA
+    }
   }
   macro_auc <- mean(auc_vals, na.rm = TRUE)
+  macro_pr_auc <- mean(pr_auc_vals, na.rm = TRUE)
   
-  c(Accuracy = acc, Precision = macro_prec, Recall = macro_rec, F1 = macro_f1, AUC = macro_auc)
+  # LogLoss
+  eps <- 1e-15
+  probs_clipped <- pmin(pmax(probs, eps), 1 - eps)
+  y_onehot <- model.matrix(~ true - 1)
+  logloss <- -mean(rowSums(y_onehot * log(probs_clipped)))
+  
+  # Kappa (Cohen's kappa)
+  kappa_val <- as.numeric(caret::postResample(pred, true)["Kappa"])
+  
+  # Матрица ошибок
+  confusion <- table(Predicted = pred, Actual = true)
+  
+  metrics <- c(Accuracy = acc, Precision = macro_prec, Recall = macro_rec, F1 = macro_f1,
+               ROC_AUC = macro_auc, PR_AUC = macro_pr_auc, LogLoss = logloss, Kappa = kappa_val)
+  attr(metrics, "confusion") <- confusion
+  metrics
 }
 
 # =============================================================================
