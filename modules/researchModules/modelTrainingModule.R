@@ -28,8 +28,7 @@ modelTrainingUI <- function(id) {
         ),
         div(
           style = "margin-top: 20px;",
-          uiOutput(ns("results_output")),
-          uiOutput(ns("progress_output"))
+          uiOutput(ns("results_output"))
         )
       )
     )
@@ -100,6 +99,10 @@ bg_train <- function(train_path, test_path, target, params_list, user_id,
       # Записываем статус завершения сразу после обучения модели
       status_file <- file.path(status_dir, paste0("status_", model_id, ".rds"))
       saveRDS("done", status_file)
+      
+      # Записываем результат модели сразу после обучения
+      result_file <- file.path(status_dir, paste0("result_", model_id, ".rds"))
+      saveRDS(result_list, result_file)
       
       rm(train_data, test_data)
       gc()
@@ -197,52 +200,9 @@ modelTrainingServer <- function(id, session_data) {
       user_id = NULL,
       before_models = NULL,
       status_dir = NULL,
-      model_statuses = list()
+      model_statuses = list(),
+      completed_models = list()  # model_id -> время завершения (Sys.time)
     )
-    
-    # ---- Отображение индикатора обучения с прогресс-барами ----
-    output$progress_output <- renderUI({
-      if (!training_state$running) return(NULL)
-      
-      ordered_models <- training_state$ordered_models
-      statuses <- training_state$model_statuses
-      
-      bars <- lapply(ordered_models, function(mid) {
-        model_label <- ifelse(is.na(model_names[mid]), mid, model_names[mid])
-        status <- statuses[[mid]] %||% "pending"
-        
-        progress_values <- switch(status,
-          "pending" = list(value = 0, class = "progress-bar", text = "Ожидание..."),
-          "running" = list(value = 30, class = "progress-bar progress-bar-striped active", text = "Обучение..."),
-          "done" = list(value = 100, class = "progress-bar progress-bar-success", text = "Готово"),
-          "error" = list(value = 100, class = "progress-bar progress-bar-danger", text = "Ошибка")
-        )
-        
-        div(
-          style = "margin-bottom: 12px;",
-          div(
-            style = "display: flex; justify-content: space-between; margin-bottom: 4px;",
-            tags$strong(model_label),
-            tags$span(progress_values$text)
-          ),
-          div(
-            class = "progress",
-            style = "height: 22px;",
-            div(
-              class = progress_values$class,
-              style = paste0("width: ", progress_values$value, "%;")
-            )
-          )
-        )
-      })
-      
-      div(
-        class = "card-modern",
-        style = "margin-top: 10px;",
-        h4(icon("spinner"), "Обучение моделей"),
-        bars
-      )
-    })
     
     # ---- Кнопка отмены обучения ----
     output$cancel_btn_ui <- renderUI({
@@ -298,6 +258,7 @@ modelTrainingServer <- function(id, session_data) {
       training_state$before_models <- NULL
       training_state$status_dir <- NULL
       training_state$model_statuses <- list()
+      training_state$completed_models <- list()
       
       showNotification("Обучение отменено", type = "warning")
       gc()
@@ -478,6 +439,7 @@ modelTrainingServer <- function(id, session_data) {
         rep(list("pending"), length(ordered_models)),
         ordered_models
       )
+      training_state$completed_models <- list()
       
       showNotification(
         paste("Запущено обучение", length(ordered_models), "моделей в фоне..."),
@@ -531,8 +493,50 @@ modelTrainingServer <- function(id, session_data) {
     # ---- Отображение результатов ----
     output$results_output <- renderUI({
       res <- session_data$training_results
-      if (is.null(res)) {
-        return(div(class = "alert alert-info", "Результаты обучения появятся здесь после нажатия кнопки."))
+      
+      # Анимация обучения (показывается перед таблицей, пока идёт обучение)
+      spinner_block <- NULL
+      if (training_state$running) {
+        # Список моделей, которые ещё обучаются (не завершены и не с ошибкой)
+        statuses <- training_state$model_statuses
+        ordered_models <- training_state$ordered_models
+        training_models <- ordered_models[sapply(ordered_models, function(mid) {
+          st <- statuses[[mid]] %||% "pending"
+          st %in% c("pending", "running")
+        })]
+        
+        model_labels <- sapply(training_models, function(mid) {
+          ifelse(is.na(model_names[mid]), mid, model_names[mid])
+        })
+        
+        models_text <- if (length(model_labels) > 0) {
+          paste(model_labels, collapse = ", ")
+        } else {
+          "Завершение..."
+        }
+        
+        spinner_block <- div(
+          class = "card-modern",
+          style = "margin-bottom: 16px; text-align: center;",
+          div(
+            icon("spinner", class = "fa-spin"),
+            style = "font-size: 32px; color: #2196F3; margin-bottom: 10px;"
+          ),
+          h4("Обучение моделей..."),
+          p("Идёт обучение в фоне. Результаты появятся после завершения всех моделей.",
+            style = "color: var(--text-secondary);"),
+          div(
+            style = "margin-top: 8px; font-weight: 500; color: #1976D2;",
+            icon("cogs"),
+            tags$span("Обучаются: "),
+            tags$span(models_text)
+          )
+        )
+      }
+      
+      # Если результатов нет и обучение не идёт — ничего не показываем
+      if (is.null(res) && !training_state$running) {
+        return(NULL)
       }
       
       # Матрицы ошибок для каждой модели
@@ -558,8 +562,9 @@ modelTrainingServer <- function(id, session_data) {
       }
       
       tagList(
-        h4("Результаты обучения моделей"),
-        DT::renderDT({
+        spinner_block,
+        if (!is.null(res)) h4("Результаты обучения моделей"),
+        if (!is.null(res)) DT::renderDT({
           DT::datatable(res, options = list(pageLength = 10, scrollX = TRUE, ordering = TRUE),
                         rownames = FALSE)
         }),
