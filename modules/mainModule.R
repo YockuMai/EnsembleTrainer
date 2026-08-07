@@ -19,8 +19,11 @@ source("modules/learnModules/mainLearnModule.R")
 # Глобальное хранилище активных пользователей (общее для всех сессий/вкладок)
 active_users <- reactiveVal(character(0))
 
+# Сообщение для страницы логина (только при выходе из-за бездействия)
+login_info <- reactiveVal(NULL)
+
 # Таймаут бездействия: 10 минут (в миллисекундах)
-IDLE_TIMEOUT_MS <- 10 * 60 * 1000
+IDLE_TIMEOUT_MS <- 1 * 60 * 1000
 
 # JS-скрипт для отслеживания бездействия пользователя
 idle_js <- sprintf("
@@ -128,8 +131,9 @@ create_server <- function() {
     # ---- Автоматическое закрытие сессии при бездействии ----
     observeEvent(input$inactive, {
       if (!is.null(app_state$user_id)) {
+        # Передаём сообщение на страницу логина
+        login_info("Сессия закрыта из-за бездействия. Пожалуйста, войдите снова.")
         logout_user(app_state)
-        showNotification("Сессия закрыта из-за бездействия", type = "warning")
       }
     })
     

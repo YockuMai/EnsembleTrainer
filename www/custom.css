@@ -508,13 +508,23 @@ table.dataTable tbody tr:hover {
 .auth-message {
   margin-top: 12px;
   text-align: center;
+  color: #5C6B8A;
+  font-weight: 500;
+  min-height: 24px;
 }
 
-.auth-message pre {
-  background: transparent;
-  border: none;
-  padding: 0;
-  color: #5C6B8A;
+.auth-message-error {
+  color: #F44336;
+  font-weight: 600;
+}
+
+/* Поля ввода на странице авторизации — на всю ширину кнопок */
+.auth-card .shiny-input-container {
+  width: 100%;
+}
+
+.auth-card .form-control {
+  width: 100%;
 }
 
 /* =============================================================================
@@ -728,8 +738,16 @@ pre {
 }
 
 .shiny-notification {
-  border-radius: 8px;
+  border-radius: 10px;
   font-weight: 500;
+  min-width: 320px;
+  max-width: 420px;
+  padding: 16px 20px;
+  white-space: normal;
+  overflow-wrap: break-word;
+  box-shadow: 0 6px 20px rgba(33, 150, 243, 0.2);
+  border-left: 4px solid #2196F3;
+  z-index: 9999;
 }
 
 .shiny-notification-message {
@@ -740,11 +758,27 @@ pre {
 .shiny-notification-error {
   background-color: #FFEBEE;
   color: #C62828;
+  border-left-color: #F44336;
 }
 
 .shiny-notification-warning {
   background-color: #FFF3E0;
   color: #E65100;
+  border-left-color: #FF9800;
+}
+
+.shiny-notification-close {
+  color: inherit;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+#shiny-notification-panel {
+  bottom: 20px;
+  right: 20px;
+  top: auto;
+  width: auto;
 }
 
 /* =============================================================================
