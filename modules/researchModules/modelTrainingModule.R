@@ -40,7 +40,7 @@ modelTrainingUI <- function(id) {
 # Функция фонового обучения (выполняется в воркере)
 # -----------------------------------------------------------------------------
 bg_train <- function(train_path, test_path, target, params_list, user_id,
-                     ordered_models, n_workers, result_path) {
+                     ordered_models, n_workers, result_path, status_dir) {
   # Загружаем общие утилиты (определяет load_worker_environment в воркере)
   source("R/shared_utils.R")
   
@@ -59,7 +59,7 @@ bg_train <- function(train_path, test_path, target, params_list, user_id,
   
   # Экспортируем данные во внутренние воркеры
   parallel::clusterExport(inner_cl,
-    c("train_path", "test_path", "target", "params_list", "user_id"),
+    c("train_path", "test_path", "target", "params_list", "user_id", "status_dir"),
     envir = environment())
   
   # Параллельное обучение через clusterApplyLB
@@ -97,11 +97,19 @@ bg_train <- function(train_path, test_path, target, params_list, user_id,
         success = TRUE
       )
       
+      # Записываем статус завершения сразу после обучения модели
+      status_file <- file.path(status_dir, paste0("status_", model_id, ".rds"))
+      saveRDS("done", status_file)
+      
       rm(train_data, test_data)
       gc()
       
       result_list
     }, error = function(e) {
+      # Записываем статус ошибки
+      status_file <- file.path(status_dir, paste0("status_", model_id, ".rds"))
+      tryCatch(saveRDS("error", status_file), error = function(e2) NULL)
+      
       rm(train_data, test_data)
       gc()
       list(model_id = model_id, success = FALSE, error = e$message)
@@ -117,6 +125,15 @@ bg_train <- function(train_path, test_path, target, params_list, user_id,
   
   # Сохраняем результаты в файл-сигнал
   saveRDS(raw_results, result_path)
+  
+  # Записываем статус завершения для каждой модели
+  for (res in raw_results) {
+    if (is.list(res) && !is.null(res$model_id)) {
+      status_file <- file.path(status_dir, paste0("status_", res$model_id, ".rds"))
+      status <- if (is.list(res) && !is.null(res$success) && res$success) "done" else "error"
+      saveRDS(status, status_file)
+    }
+  }
   
   "done"
 }
@@ -178,18 +195,52 @@ modelTrainingServer <- function(id, session_data) {
       params_list = NULL,
       ordered_models = NULL,
       user_id = NULL,
-      before_models = NULL
+      before_models = NULL,
+      status_dir = NULL,
+      model_statuses = list()
     )
     
-    # ---- Отображение индикатора обучения ----
+    # ---- Отображение индикатора обучения с прогресс-барами ----
     output$progress_output <- renderUI({
       if (!training_state$running) return(NULL)
+      
+      ordered_models <- training_state$ordered_models
+      statuses <- training_state$model_statuses
+      
+      bars <- lapply(ordered_models, function(mid) {
+        model_label <- ifelse(is.na(model_names[mid]), mid, model_names[mid])
+        status <- statuses[[mid]] %||% "pending"
+        
+        progress_values <- switch(status,
+          "pending" = list(value = 0, class = "progress-bar", text = "Ожидание..."),
+          "running" = list(value = 30, class = "progress-bar progress-bar-striped active", text = "Обучение..."),
+          "done" = list(value = 100, class = "progress-bar progress-bar-success", text = "Готово"),
+          "error" = list(value = 100, class = "progress-bar progress-bar-danger", text = "Ошибка")
+        )
+        
+        div(
+          style = "margin-bottom: 12px;",
+          div(
+            style = "display: flex; justify-content: space-between; margin-bottom: 4px;",
+            tags$strong(model_label),
+            tags$span(progress_values$text)
+          ),
+          div(
+            class = "progress",
+            style = "height: 22px;",
+            div(
+              class = progress_values$class,
+              style = paste0("width: ", progress_values$value, "%;")
+            )
+          )
+        )
+      })
+      
       div(
-        class = "alert alert-info",
+        class = "card-modern",
         style = "margin-top: 10px;",
-        tags$strong("Обучение моделей..."),
-        tags$br(),
-        "Идёт обучение в фоне, интерфейс не заблокирован."
+        h4(icon("spinner"), "Обучение моделей"),
+        bars
       )
     })
     
@@ -245,6 +296,8 @@ modelTrainingServer <- function(id, session_data) {
       training_state$user_id <- NULL
       training_state$worker_pid <- NULL
       training_state$before_models <- NULL
+      training_state$status_dir <- NULL
+      training_state$model_statuses <- list()
       
       showNotification("Обучение отменено", type = "warning")
       gc()
@@ -259,6 +312,18 @@ modelTrainingServer <- function(id, session_data) {
       # Проверяем только если обучение запущено
       if (!training_state$running) return()
       if (is.null(training_state$result_path)) return()
+      
+      # ---- Обновляем статусы моделей по статус-файлам ----
+      if (!is.null(training_state$status_dir) && dir.exists(training_state$status_dir)) {
+        status_files <- list.files(training_state$status_dir, pattern = "^status_.*\\.rds$", full.names = TRUE)
+        for (sf in status_files) {
+          mid <- gsub("^status_|\\.rds$", "", basename(sf))
+          st <- tryCatch(readRDS(sf), error = function(e) NULL)
+          if (!is.null(st) && !identical(training_state$model_statuses[[mid]], st)) {
+            training_state$model_statuses[[mid]] <- st
+          }
+        }
+      }
       
       res_path <- training_state$result_path
       
@@ -382,6 +447,10 @@ modelTrainingServer <- function(id, session_data) {
       # Путь к файлу с результатами (сигнал завершения)
       result_path <- tempfile(fileext = ".rds")
       
+      # Директория для статус-файлов прогресса
+      status_dir <- tempfile("status_")
+      dir.create(status_dir)
+      
       # Освобождаем память
       rm(df, train_data, test_data)
       gc()
@@ -404,6 +473,11 @@ modelTrainingServer <- function(id, session_data) {
       training_state$ordered_models <- ordered_models
       training_state$user_id <- user_id
       training_state$before_models <- before_models
+      training_state$status_dir <- status_dir
+      training_state$model_statuses <- setNames(
+        rep(list("pending"), length(ordered_models)),
+        ordered_models
+      )
       
       showNotification(
         paste("Запущено обучение", length(ordered_models), "моделей в фоне..."),
@@ -424,7 +498,7 @@ modelTrainingServer <- function(id, session_data) {
       
       # Экспортируем данные в воркер
       parallel::clusterExport(cl, c("train_path", "test_path", "target", "params_list", "user_id",
-                                    "ordered_models", "result_path"),
+                                    "ordered_models", "result_path", "status_dir"),
                               envir = environment())
       
       # Определяем количество ядер для параллельного обучения ВНУТРИ воркера
@@ -438,7 +512,7 @@ modelTrainingServer <- function(id, session_data) {
       # Отправляем задачу воркеру (неблокирующий вызов через sendCall)
       parallel:::sendCall(cl[[1]], bg_train, list(
         train_path, test_path, target, params_list, user_id,
-        ordered_models, n_workers, result_path
+        ordered_models, n_workers, result_path, status_dir
       ))
     })
     
