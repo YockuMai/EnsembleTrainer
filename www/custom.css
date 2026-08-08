@@ -1,5 +1,53 @@
 /* =============================================================================
-   Ensemble Trainer - Modern Minimalist UI v7 (stable, no animations)
+   Dropdown menu
+   ============================================================================= */
+
+.app-header .dropdown {
+  position: relative;
+  display: inline-block;
+}
+
+.app-header .dropdown-menu {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: 100%;
+  background-color: #FFFFFF;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(33, 150, 243, 0.15);
+  min-width: 220px;
+  z-index: 1000;
+  margin-top: 4px;
+  padding: 8px 0;
+}
+
+.app-header .dropdown:hover .dropdown-menu {
+  display: block;
+}
+
+.app-header .dropdown-menu .dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  color: var(--text);
+  text-decoration: none;
+  cursor: pointer;
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font-size: 15px;
+}
+
+.app-header .dropdown-menu .dropdown-item:hover {
+  background-color: #E3F2FD;
+  color: #1976D2;
+}
+
+/* =============================================================================
+   App-header: flex layout
    ============================================================================= */
 
 :root {

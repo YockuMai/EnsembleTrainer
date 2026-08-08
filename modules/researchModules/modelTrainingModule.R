@@ -19,10 +19,10 @@ modelTrainingUI <- function(id) {
             class = "btn-primary btn-lg"
           ),
           actionButton(
-            inputId = ns("clear_btn"),
-            label = "Очистить результаты",
-            icon = icon("trash"),
-            class = "btn-warning"
+            inputId = ns("save_exp_btn"),
+            label = "Сохранить эксперимент",
+            icon = icon("save"),
+            class = "btn-success"
           ),
           uiOutput(ns("cancel_btn_ui"))
         ),
@@ -315,6 +315,13 @@ modelTrainingServer <- function(id, session_data) {
           
           for (res in raw_results) {
             if (is.list(res) && !is.null(res$success) && res$success) {
+              # При повторном обучении той же модели — сохраняем единообразно (с перезаписью)
+              # Удаляем старый файл модели, если он есть
+              old_meta <- session_data$trained_models[[res$model_id]]
+              if (!is.null(old_meta) && !is.null(old_meta$path) && file.exists(old_meta$path)) {
+                file.remove(old_meta$path)
+              }
+              
               trained_models_meta[[res$model_id]] <- list(
                 path = res$model_path,
                 metrics = res$metrics,
@@ -325,6 +332,7 @@ modelTrainingServer <- function(id, session_data) {
               )
               
               results_all[[res$model_id]] <- data.frame(
+                model_id = res$model_id,
                 Model = ifelse(is.na(model_names[res$model_id]), res$label, model_names[res$model_id]),
                 Accuracy = res$metrics["Accuracy"],
                 Precision = res$metrics["Precision"],
@@ -351,8 +359,25 @@ modelTrainingServer <- function(id, session_data) {
               format_params_string, params_list = params_list
             )
             
-            session_data$trained_models <- trained_models_meta
-            session_data$training_results <- final_results
+            # Единообразное хранение: перезаписываем только модели из текущего обучения,
+            # остальные сохраняем как есть
+            existing_meta <- session_data$trained_models
+            if (is.null(existing_meta)) existing_meta <- list()
+            for (mid in names(trained_models_meta)) {
+              existing_meta[[mid]] <- trained_models_meta[[mid]]
+            }
+            session_data$trained_models <- existing_meta
+            
+            # Перезаписываем существующие записи в таблице результатов
+            if (is.null(session_data$training_results)) {
+              session_data$training_results <- final_results
+            } else {
+              existing_res <- session_data$training_results
+              for (mid in final_results$model_id) {
+                existing_res <- existing_res[existing_res$model_id != mid, , drop = FALSE]
+              }
+              session_data$training_results <- rbind(existing_res, final_results)
+            }
             
             save_user_data(user_id, session_data)
             showNotification(
@@ -361,8 +386,6 @@ modelTrainingServer <- function(id, session_data) {
               type = "message"
             )
           } else {
-            session_data$trained_models <- list()
-            session_data$training_results <- NULL
             showNotification("Не удалось обучить ни одну модель", type = "warning")
           }
         } else {
@@ -478,16 +501,53 @@ modelTrainingServer <- function(id, session_data) {
       ))
     })
     
-    # ---- Очистка результатов ----
-    observeEvent(input$clear_btn, {
-      if (!is.null(session_data$trained_models)) {
-        for (meta in session_data$trained_models) {
-          if (file.exists(meta$path)) file.remove(meta$path)
+    # ---- Сохранение текущего эксперимента ----
+    observeEvent(input$save_exp_btn, {
+      user_id <- session_data$user_id
+      req(user_id)
+      
+      # Формируем имя эксперимента
+      exp_name <- paste0("Эксперимент ", format(Sys.time(), "%d.%m.%Y %H:%M"))
+      
+      # Сохраняем эксперимент
+      res <- save_experiment(user_id, exp_name, session_data)
+      if (res$success) {
+        # Обновляем список экспериментов в истории
+        experiments_refresh(experiments_refresh() + 1)
+        showNotification("Эксперимент сохранён", type = "message")
+      } else {
+        showNotification(res$message, type = "error")
+      }
+    })
+    
+    # ---- Удаление конкретной модели и её результата ----
+    observeEvent(input$delete_model_btn, {
+      mid <- input$delete_model_btn
+      if (is.null(mid) || mid == "") return()
+      
+      # Удаляем файл модели
+      meta <- session_data$trained_models[[mid]]
+      if (!is.null(meta) && !is.null(meta$path) && file.exists(meta$path)) {
+        file.remove(meta$path)
+      }
+      
+      # Удаляем из trained_models
+      session_data$trained_models[[mid]] <- NULL
+      
+      # Удаляем строку из training_results
+      if (!is.null(session_data$training_results)) {
+        res <- session_data$training_results
+        session_data$training_results <- res[res$model_id != mid, , drop = FALSE]
+        if (nrow(session_data$training_results) == 0) {
+          session_data$training_results <- NULL
         }
       }
-      session_data$trained_models <- list()
-      session_data$training_results <- NULL
-      showNotification("Результаты и модели очищены", type = "message")
+      
+      # Сохраняем данные
+      user_id <- session_data$user_id
+      if (!is.null(user_id)) save_user_data(user_id, session_data)
+      
+      showNotification(paste("Модель и результат удалены"), type = "message")
     })
     
     # ---- Отображение результатов ----
@@ -561,12 +621,33 @@ modelTrainingServer <- function(id, session_data) {
         }
       }
       
+      # Добавляем колонку с кнопкой удаления в таблицу результатов
+      display_res <- res
+      if (!is.null(res)) {
+        delete_buttons <- lapply(seq_len(nrow(res)), function(i) {
+          mid <- res$model_id[i]
+          as.character(
+            actionButton(
+              inputId = ns(paste0("del_", mid)),
+              label = NULL,
+              icon = icon("trash"),
+              class = "btn-danger btn-xs",
+              onclick = sprintf("Shiny.setInputValue('%s', '%s', {priority: 'event'});",
+                                ns("delete_model_btn"), mid)
+            )
+          )
+        })
+        display_res$Удалить <- unlist(delete_buttons)
+      }
+      
       tagList(
         spinner_block,
         if (!is.null(res)) h4("Результаты обучения моделей"),
         if (!is.null(res)) DT::renderDT({
-          DT::datatable(res, options = list(pageLength = 10, scrollX = TRUE, ordering = TRUE),
-                        rownames = FALSE)
+          DT::datatable(display_res,
+                        options = list(pageLength = 10, scrollX = TRUE, ordering = TRUE,
+                                       columnDefs = list(list(orderable = FALSE, targets = ncol(display_res) - 1))),
+                        rownames = FALSE, escape = FALSE)
         }),
         if (length(confusion_blocks) > 0) confusion_blocks
       )

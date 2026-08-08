@@ -16,19 +16,29 @@ init_db <- function() {
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
   ")
-  dbExecute(conn, "
-    CREATE TABLE IF NOT EXISTS session_metadata (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL,
-    data_key TEXT NOT NULL,           -- Ключ данных (например, \"model\", \"predictions\")
-    file_path TEXT NOT NULL,          -- Путь к файлу с данными
-    file_size INTEGER,                -- Размер файла в байтах
-    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(id),
-    UNIQUE(user_id, data_key)         -- Уникальность по user_id и data_key
-    )
-  ")
-}
+   dbExecute(conn, "
+     CREATE TABLE IF NOT EXISTS session_metadata (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     user_id INTEGER NOT NULL,
+     data_key TEXT NOT NULL,           -- Ключ данных (например, \"model\", \"predictions\")
+     file_path TEXT NOT NULL,          -- Путь к файлу с данными
+     file_size INTEGER,                -- Размер файла в байтах
+     updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+     FOREIGN KEY (user_id) REFERENCES users(id),
+     UNIQUE(user_id, data_key)         -- Уникальность по user_id и data_key
+     )
+   ")
+   dbExecute(conn, "
+     CREATE TABLE IF NOT EXISTS experiments (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     user_id INTEGER NOT NULL,
+     name TEXT NOT NULL,
+     data_path TEXT NOT NULL,          -- Путь к RDS файлу с сессионными данными
+     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+     FOREIGN KEY (user_id) REFERENCES users(id)
+     )
+   ")
+ }
 
 register_user <- function(username, password) {
   if (nchar(username) < 3) return(list(success = FALSE, message = "Логин слишком короткий"))
@@ -62,6 +72,178 @@ authenticate_user <- function(username, password) {
   } else {
     return(list(success = FALSE, user_id = NULL, message = "Неверный пароль"))
   }
+}
+
+# =============================================================================
+# Функции для работы с экспериментами
+# =============================================================================
+
+# Сохранение эксперимента: копируем файлы данных и моделей в директорию эксперимента
+# (быстро, без сериализации больших объектов в память)
+save_experiment <- function(user_id, name, session_data, base_path = "experiments") {
+  if (is.null(user_id)) return(list(success = FALSE, message = "Пользователь не авторизован"))
+  
+  # Создаём директорию для экспериментов пользователя
+  user_dir <- file.path(base_path, paste0("user_", user_id))
+  if (!dir.exists(user_dir)) dir.create(user_dir, recursive = TRUE)
+  
+  # Сериализуем сессионные данные (без user_id)
+  data_to_save <- reactiveValuesToList(session_data)
+  data_to_save$user_id <- NULL
+  
+  # Копируем FST-файлы данных в директорию эксперимента (быстро, без загрузки в память)
+  for (key in c("original_data_path", "preprocess_path")) {
+    fst_path <- data_to_save[[key]]
+    if (!is.null(fst_path) && file.exists(fst_path)) {
+      new_fst_path <- file.path(user_dir, paste0("data_", key, ".fst"))
+      file.copy(fst_path, new_fst_path, overwrite = TRUE)
+      data_to_save[[key]] <- new_fst_path
+    }
+  }
+  
+  # Копируем файлы моделей в директорию эксперимента (быстро)
+  if (!is.null(data_to_save$trained_models) && length(data_to_save$trained_models) > 0) {
+    models_dir <- file.path(user_dir, "models")
+    if (!dir.exists(models_dir)) dir.create(models_dir, recursive = TRUE)
+    
+    for (mid in names(data_to_save$trained_models)) {
+      meta <- data_to_save$trained_models[[mid]]
+      if (!is.null(meta$path) && file.exists(meta$path)) {
+        # Копируем файл модели
+        new_model_path <- file.path(models_dir, basename(meta$path))
+        file.copy(meta$path, new_model_path, overwrite = TRUE)
+        # Обновляем путь в метаданных
+        data_to_save$trained_models[[mid]]$path <- new_model_path
+      }
+    }
+  }
+  
+  # Путь к файлу эксперимента (только метаданные, без больших объектов)
+  timestamp <- format(Sys.time(), "%Y%m%d%H%M%S")
+  data_path <- file.path(user_dir, paste0("exp_", timestamp, ".rds"))
+  
+  saveRDS(data_to_save, data_path)
+  
+  conn <- get_db_conn()
+  on.exit(dbDisconnect(conn))
+  
+  tryCatch({
+    dbExecute(conn, "INSERT INTO experiments (user_id, name, data_path) VALUES (?, ?, ?)",
+              params = list(user_id, name, data_path))
+    list(success = TRUE, message = "Эксперимент сохранён", data_path = data_path)
+  }, error = function(e) {
+    if (file.exists(data_path)) unlink(data_path)
+    list(success = FALSE, message = paste("Ошибка сохранения эксперимента:", e$message))
+  })
+}
+
+# Список экспериментов пользователя
+list_experiments <- function(user_id) {
+  if (is.null(user_id)) return(data.frame())
+  conn <- get_db_conn()
+  on.exit(dbDisconnect(conn))
+  dbGetQuery(conn, "SELECT id, name, data_path, created_at FROM experiments WHERE user_id = ? ORDER BY created_at DESC",
+             params = list(user_id))
+}
+
+# Загрузка эксперимента: копируем файлы данных и моделей обратно в session_data
+# (быстро, без сериализации больших объектов)
+load_experiment <- function(user_id, experiment_id, base_path = "experiments",
+                            session_base_path = "session_data") {
+  if (is.null(user_id)) return(NULL)
+  conn <- get_db_conn()
+  on.exit(dbDisconnect(conn))
+  res <- dbGetQuery(conn, "SELECT data_path FROM experiments WHERE id = ? AND user_id = ?",
+                    params = list(experiment_id, user_id))
+  if (nrow(res) == 0) return(NULL)
+  data_path <- res$data_path[1]
+  if (!file.exists(data_path)) return(NULL)
+  exp_data <- readRDS(data_path)
+  
+  # Копируем FST-файлы данных обратно в session_data пользователя
+  user_dir <- file.path(session_base_path, paste0("user_", user_id))
+  if (!dir.exists(user_dir)) dir.create(user_dir, recursive = TRUE)
+  
+  for (key in c("original_data_path", "preprocess_path")) {
+    fst_path <- exp_data[[key]]
+    if (!is.null(fst_path) && file.exists(fst_path)) {
+      new_fst_path <- file.path(user_dir, paste0(key, ".fst"))
+      file.copy(fst_path, new_fst_path, overwrite = TRUE)
+      exp_data[[key]] <- new_fst_path
+    }
+  }
+  
+  # Копируем файлы моделей обратно в session_data/models
+  if (!is.null(exp_data$trained_models) && length(exp_data$trained_models) > 0) {
+    models_dir <- file.path(user_dir, "models")
+    if (!dir.exists(models_dir)) dir.create(models_dir, recursive = TRUE)
+    
+    for (mid in names(exp_data$trained_models)) {
+      meta <- exp_data$trained_models[[mid]]
+      if (!is.null(meta$path) && file.exists(meta$path)) {
+        # Копируем файл модели
+        new_model_path <- file.path(models_dir, basename(meta$path))
+        file.copy(meta$path, new_model_path, overwrite = TRUE)
+        # Обновляем путь в метаданных
+        exp_data$trained_models[[mid]]$path <- new_model_path
+      }
+    }
+  }
+  
+  exp_data
+}
+
+# Удаление эксперимента
+delete_experiment <- function(user_id, experiment_id) {
+  if (is.null(user_id)) return(FALSE)
+  conn <- get_db_conn()
+  on.exit(dbDisconnect(conn))
+  res <- dbGetQuery(conn, "SELECT data_path FROM experiments WHERE id = ? AND user_id = ?",
+                    params = list(experiment_id, user_id))
+  if (nrow(res) > 0) {
+    data_path <- res$data_path[1]
+    user_dir <- dirname(data_path)
+    
+    # Загружаем данные эксперимента, чтобы узнать какие файлы ему принадлежат
+    if (file.exists(data_path)) {
+      exp_data <- tryCatch(readRDS(data_path), error = function(e) NULL)
+      
+      if (!is.null(exp_data)) {
+        # Удаляем файлы данных
+        for (key in c("original_data_path", "preprocess_path")) {
+          fst_path <- exp_data[[key]]
+          if (!is.null(fst_path) && file.exists(fst_path)) {
+            unlink(fst_path)
+          }
+        }
+        
+        # Удаляем файлы моделей, принадлежащие этому эксперименту
+        if (!is.null(exp_data$trained_models) && length(exp_data$trained_models) > 0) {
+          for (mid in names(exp_data$trained_models)) {
+            meta <- exp_data$trained_models[[mid]]
+            if (!is.null(meta$path) && file.exists(meta$path)) {
+              unlink(meta$path)
+            }
+          }
+        }
+      }
+      
+      # Удаляем главный RDS файл эксперимента
+      unlink(data_path)
+    }
+    
+    # Удаляем пустые директории, если они остались
+    if (dir.exists(user_dir)) {
+      # Проверяем, пустая ли директория
+      remaining_files <- list.files(user_dir, recursive = TRUE, all.files = TRUE)
+      if (length(remaining_files) == 0) {
+        unlink(user_dir, recursive = TRUE)
+      }
+    }
+  }
+  dbExecute(conn, "DELETE FROM experiments WHERE id = ? AND user_id = ?",
+            params = list(experiment_id, user_id))
+  TRUE
 }
 
 # ----- Сохранение метаданных в SQLite (обновлено) -----

@@ -13,6 +13,7 @@ source("modules/researchModules/preprocessDataModule.R")
 source("modules/researchModules/modelParamsModule.R")
 source("modules/researchModules/modelTrainingModule.R")
 source("modules/researchModules/modelPredictionModule.R")
+source("modules/researchModules/experimentHistoryModule.R")
 
 source("modules/learnModules/mainLearnModule.R")
 
@@ -21,6 +22,9 @@ active_users <- reactiveVal(character(0))
 
 # Сообщение для страницы логина (только при выходе из-за бездействия)
 login_info <- reactiveVal(NULL)
+
+# Триггер обновления списка экспериментов (инкрементируется при сохранении)
+experiments_refresh <- reactiveVal(0)
 
 # Таймаут бездействия: 10 минут (в миллисекундах)
 IDLE_TIMEOUT_MS <- 10 * 60 * 1000
@@ -51,7 +55,8 @@ create_ui <- function() {
       route("/", login_page()),
       route("modes", modes_page()),
       route("learning", learning_page()),
-      route("research", research_page())
+      route("research", research_page()),
+      route("history", history_page())
     )
   )
 }
@@ -145,6 +150,7 @@ create_server <- function() {
     modelParamsServer("model_params", app_state$session_data)
     modelTrainingServer("model_training", app_state$session_data)
     predictionServer("prediction", app_state$session_data)
+    experimentHistoryServer("history", app_state$session_data)
     
     # ---- Обработчики навигации ----
     # Иконка "Ensemble Trainer" возвращает на страницу выбора режима
@@ -159,6 +165,11 @@ create_server <- function() {
     
     observeEvent(input$mode_research, {
       change_page("research")
+    })
+    
+    # Переход на страницу истории экспериментов
+    observeEvent(input$history_btn, {
+      change_page("history")
     })
     
     # Обработка выхода

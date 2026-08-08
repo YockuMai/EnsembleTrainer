@@ -1,6 +1,7 @@
 # =============================================================================
 # Модуль приложения с многостраничной навигацией (shiny.router)
-# Страницы: авторизация, выбор режима, режим обучения, режим экспериментов
+# Страницы: авторизация, выбор режима, режим обучения, режим экспериментов,
+# история экспериментов
 # =============================================================================
 
 # ---- Страница авторизации ----
@@ -19,9 +20,18 @@ app_page <- function(content) {
           h2("Ensemble Trainer")
         )
       ),
-      actionButton("logout_btn", "Выйти",
-                   class = "btn-danger",
-                   icon = icon("sign-out"))
+      # Выпадающее меню вместо кнопки "Выйти"
+      div(class = "dropdown",
+        actionButton("user_menu_btn", "Меню",
+                     class = "btn-primary",
+                     icon = icon("user")),
+        div(class = "dropdown-menu dropdown-menu-right",
+          actionLink("history_btn", icon("history"), "История экспериментов",
+                     class = "dropdown-item"),
+          actionLink("logout_btn", icon("sign-out"), "Выйти",
+                     class = "dropdown-item")
+        )
+      )
     ),
     div(class = "app-content",
       content
@@ -63,4 +73,9 @@ learning_page <- function() {
 # ---- Страница экспериментов ----
 research_page <- function() {
   app_page(practice_ui())
+}
+
+# ---- Страница истории экспериментов (заготовка) ----
+history_page <- function() {
+  app_page(experimentHistoryUI("history"))
 }
