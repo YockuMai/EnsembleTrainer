@@ -181,11 +181,11 @@ modelTrainingServer <- function(id, session_data) {
     format_params_string <- function(model_id, params_list) {
       if (model_id == "stack") {
         p <- params_list$params$stack
-        paste0("base_models = ", paste(p$base_models, collapse = ", "),
-               "; meta_model = ", p$meta_model)
+        paste0("Базовые модели: ", paste(p$base_models, collapse = ", "),
+               "; Мета-модель: ", p$meta_model)
       } else {
         p <- params_list$params[[model_id]]
-        paste(names(p), unlist(p), sep = "=", collapse = "; ")
+        paste(paste0(names(p), ": ", unlist(p)), collapse = "; ")
       }
     }
     
@@ -334,14 +334,14 @@ modelTrainingServer <- function(id, session_data) {
               results_all[[res$model_id]] <- data.frame(
                 model_id = res$model_id,
                 Model = ifelse(is.na(model_names[res$model_id]), res$label, model_names[res$model_id]),
-                Accuracy = res$metrics["Accuracy"],
-                Precision = res$metrics["Precision"],
-                Recall = res$metrics["Recall"],
-                F1 = res$metrics["F1"],
-                ROC_AUC = res$metrics["ROC_AUC"],
-                PR_AUC = res$metrics["PR_AUC"],
-                LogLoss = res$metrics["LogLoss"],
-                Kappa = res$metrics["Kappa"],
+                Accuracy = round(res$metrics["Accuracy"], 2),
+                Precision = round(res$metrics["Precision"], 2),
+                Recall = round(res$metrics["Recall"], 2),
+                F1 = round(res$metrics["F1"], 2),
+                ROC_AUC = round(res$metrics["ROC_AUC"], 2),
+                PR_AUC = round(res$metrics["PR_AUC"], 2),
+                LogLoss = round(res$metrics["LogLoss"], 2),
+                Kappa = round(res$metrics["Kappa"], 2),
                 TrainTime = round(res$train_time %||% NA, 2),
                 stringsAsFactors = FALSE
               )
@@ -624,6 +624,13 @@ modelTrainingServer <- function(id, session_data) {
       # Добавляем колонку с кнопкой удаления в таблицу результатов
       display_res <- res
       if (!is.null(res)) {
+        # Удаляем колонку model_id из отображаемой таблицы
+        display_res$model_id <- NULL
+        
+        # Переименовываем TrainTime в русское название для отображения
+        display_res$`Время_обучения_сек` <- display_res$TrainTime
+        display_res$TrainTime <- NULL
+        
         delete_buttons <- lapply(seq_len(nrow(res)), function(i) {
           mid <- res$model_id[i]
           as.character(
@@ -647,7 +654,8 @@ modelTrainingServer <- function(id, session_data) {
           DT::datatable(display_res,
                         options = list(pageLength = 10, scrollX = TRUE, ordering = TRUE,
                                        columnDefs = list(list(orderable = FALSE, targets = ncol(display_res) - 1))),
-                        rownames = FALSE, escape = FALSE)
+                        rownames = FALSE, escape = FALSE) %>%
+            formatRound(columns = c("Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "PR_AUC", "LogLoss", "Kappa", "Время_обучения_сек"), digits = 2)
         }),
         if (length(confusion_blocks) > 0) confusion_blocks
       )

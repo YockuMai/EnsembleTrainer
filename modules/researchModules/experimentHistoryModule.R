@@ -107,6 +107,9 @@ experimentHistoryServer <- function(id, session_data) {
       save_user_data(user_id, session_data)
       
       showNotification("Эксперимент загружен", type = "message")
+      
+      # Переход на страницу с экспериментами
+      change_page("research")
     })
     
     # ---- Удаление эксперимента ----

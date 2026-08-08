@@ -18,11 +18,13 @@
   box-shadow: 0 4px 16px rgba(33, 150, 243, 0.15);
   min-width: 220px;
   z-index: 1000;
-  margin-top: 4px;
+  margin-top: 0;
   padding: 8px 0;
+  transform: translateY(0);
 }
 
-.app-header .dropdown:hover .dropdown-menu {
+.app-header .dropdown:hover .dropdown-menu,
+.app-header .dropdown-menu:hover {
   display: block;
 }
 

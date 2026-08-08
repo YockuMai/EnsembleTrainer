@@ -26,6 +26,10 @@ app_page <- function(content) {
                      class = "btn-primary",
                      icon = icon("user")),
         div(class = "dropdown-menu dropdown-menu-right",
+          actionLink("menu_learning_btn", icon("graduation-cap"), "Обучение",
+                     class = "dropdown-item"),
+          actionLink("menu_research_btn", icon("flask"), "Эксперименты",
+                     class = "dropdown-item"),
           actionLink("history_btn", icon("history"), "История экспериментов",
                      class = "dropdown-item"),
           actionLink("logout_btn", icon("sign-out"), "Выйти",
@@ -59,6 +63,12 @@ modes_page <- function() {
           h3("Режим экспериментов"),
           p("Загрузите данные, настройте модели и проведите эксперименты"),
           actionLink("mode_research", "Начать эксперименты", class = "mode-btn")
+        ),
+        div(class = "mode-card",
+          div(class = "mode-icon", icon("history")),
+          h3("История экспериментов"),
+          p("Просмотр и управление сохранёнными экспериментами"),
+          actionLink("mode_history", "Открыть историю", class = "mode-btn")
         )
       )
     )

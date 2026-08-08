@@ -167,6 +167,19 @@ create_server <- function() {
       change_page("research")
     })
     
+    observeEvent(input$mode_history, {
+      change_page("history")
+    })
+    
+    # Переходы из выпадающего меню
+    observeEvent(input$menu_learning_btn, {
+      change_page("learning")
+    })
+    
+    observeEvent(input$menu_research_btn, {
+      change_page("research")
+    })
+    
     # Переход на страницу истории экспериментов
     observeEvent(input$history_btn, {
       change_page("history")
