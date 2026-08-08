@@ -200,7 +200,7 @@ create_server <- function() {
     observeEvent(debounced_data(), {
       req(app_state$user_id)
       save_user_data(app_state$user_id, debounced_data())
-    }, ignoreInit = TRUE)
+    }, ignoreInit = TRUE, ignoreNULL = FALSE)
     
     # ---- Сохранение при закрытии ----
     session$onSessionEnded(function() {

@@ -65,6 +65,7 @@ loadDataServer <- function(id, session_data) {
         req(user_id)
         fst_path <- save_data_frame(df, user_id, "original_data")
         session_data$original_data_path <- fst_path
+        session_data$original_data_name <- input$file$name
         
         # Освобождаем память
         rm(df)
@@ -89,9 +90,12 @@ loadDataServer <- function(id, session_data) {
     
     observeEvent(input$clear, {
       # Удаляем файл, если он существует
-      path <- session_data$original_data_path
-      if (!is.null(path) && file.exists(path)) file.remove(path)
-      session_data$original_data_path <- NULL
+      objDel <- c("original_data_path", "original_data_name")
+      for (obj in objDel) {
+        path <- session_data[[obj]]
+        if (!is.null(path) && file.exists(path)) file.remove(path)
+        session_data[[obj]] <- NULL
+      }
       showNotification("Исходные данные очищены", type = "message")
     })
     

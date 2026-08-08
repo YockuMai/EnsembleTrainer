@@ -254,7 +254,7 @@ save_user_data <- function(user_id, session_data, base_path = "session_data") {
   on.exit(dbDisconnect(conn))
   
   # Список ключей, которые мы сохраняем как файлы (пути или RDS)
-  managed_keys <- c("original_data_path", "preprocess_path", 
+  managed_keys <- c("original_data_path", "original_data_name", "preprocess_path", 
                     "model_params", "training_results", "trained_models")
   
   # Удаляем старые записи для этих ключей (чтобы очистить удалённые)
@@ -280,7 +280,7 @@ save_user_data <- function(user_id, session_data, base_path = "session_data") {
           params = list(user_id, key, value, file_size)
         )
       }
-    } else if (key %in% c("model_params", "training_results", "trained_models")) {
+    } else if (key %in% c("original_data_name", "model_params", "training_results", "trained_models")) {
       rds_path <- file.path(user_dir, paste0(key, ".rds"))
       saveRDS(value, rds_path)
       file_size <- file.info(rds_path)$size

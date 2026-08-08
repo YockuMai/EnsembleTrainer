@@ -39,7 +39,7 @@ modelTrainingUI <- function(id) {
 # Функция фонового обучения (выполняется в воркере)
 # -----------------------------------------------------------------------------
 bg_train <- function(train_path, test_path, target, params_list, user_id,
-                     ordered_models, n_workers, result_path, status_dir) {
+                     ordered_models, n_workers, result_path, status_dir, data_filename) {
   # Загружаем общие утилиты (определяет load_worker_environment в воркере)
   source("R/shared_utils.R")
   
@@ -57,8 +57,8 @@ bg_train <- function(train_path, test_path, target, params_list, user_id,
   })
   
   # Экспортируем данные во внутренние воркеры
-  parallel::clusterExport(inner_cl,
-    c("train_path", "test_path", "target", "params_list", "user_id", "status_dir"),
+      parallel::clusterExport(inner_cl,
+    c("train_path", "test_path", "target", "params_list", "user_id", "status_dir", "data_filename"),
     envir = environment())
   
   # Параллельное обучение через clusterApplyLB
@@ -201,7 +201,8 @@ modelTrainingServer <- function(id, session_data) {
       before_models = NULL,
       status_dir = NULL,
       model_statuses = list(),
-      completed_models = list()  # model_id -> время завершения (Sys.time)
+      completed_models = list(),  # model_id -> время завершения (Sys.time)
+      data_filename = NULL
     )
     
     # ---- Кнопка отмены обучения ----
@@ -303,6 +304,7 @@ modelTrainingServer <- function(id, session_data) {
         params_list <- training_state$params_list
         ordered_models <- training_state$ordered_models
         user_id <- training_state$user_id
+        data_filename <- training_state$data_filename
         
         # Сбрасываем состояние
         training_state$running <- FALSE
@@ -328,7 +330,10 @@ modelTrainingServer <- function(id, session_data) {
                 params = res$params,
                 class = res$class,
                 train_time = res$train_time %||% NA,
-                confusion = attr(res$metrics, "confusion")
+                confusion = attr(res$metrics, "confusion"),
+                target_var = params_list$target_var,
+                train_ratio = params_list$train_ratio,
+                data_filename = data_filename
               )
               
               results_all[[res$model_id]] <- data.frame(
@@ -343,6 +348,8 @@ modelTrainingServer <- function(id, session_data) {
                 LogLoss = round(res$metrics["LogLoss"], 2),
                 Kappa = round(res$metrics["Kappa"], 2),
                 TrainTime = round(res$train_time %||% NA, 2),
+                TargetVar = params_list$target_var,
+                TrainRatio = params_list$train_ratio,
                 stringsAsFactors = FALSE
               )
             } else {
@@ -421,6 +428,9 @@ modelTrainingServer <- function(id, session_data) {
       train_data <- df[train_idx, ]
       test_data <- df[-train_idx, ]
       
+      # Получаем имя файла данных для отображения
+      data_filename <- session_data$original_data_name %||% "N/A"
+      
       # ---- Запуск фонового обучения через parallel ----
       # Сохраняем данные во временные файлы
       train_path <- tempfile(fileext = ".rds")
@@ -463,6 +473,7 @@ modelTrainingServer <- function(id, session_data) {
         ordered_models
       )
       training_state$completed_models <- list()
+      training_state$data_filename <- data_filename
       
       showNotification(
         paste("Запущено обучение", length(ordered_models), "моделей в фоне..."),
@@ -483,7 +494,7 @@ modelTrainingServer <- function(id, session_data) {
       
       # Экспортируем данные в воркер
       parallel::clusterExport(cl, c("train_path", "test_path", "target", "params_list", "user_id",
-                                    "ordered_models", "result_path", "status_dir"),
+                                    "ordered_models", "result_path", "status_dir", "data_filename"),
                               envir = environment())
       
       # Определяем количество ядер для параллельного обучения ВНУТРИ воркера
@@ -497,7 +508,7 @@ modelTrainingServer <- function(id, session_data) {
       # Отправляем задачу воркеру (неблокирующий вызов через sendCall)
       parallel:::sendCall(cl[[1]], bg_train, list(
         train_path, test_path, target, params_list, user_id,
-        ordered_models, n_workers, result_path, status_dir
+        ordered_models, n_workers, result_path, status_dir, data_filename
       ))
     })
     
@@ -599,33 +610,100 @@ modelTrainingServer <- function(id, session_data) {
         return(NULL)
       }
       
-      # Матрицы ошибок для каждой модели
-      confusion_blocks <- list()
-      if (!is.null(session_data$trained_models) && length(session_data$trained_models) > 0) {
-        for (mid in names(session_data$trained_models)) {
+      # Отображение результатов по моделям
+      model_cards <- list()
+      if (!is.null(res) && nrow(res) > 0) {
+        for (i in seq_len(nrow(res))) {
+          mid <- res$model_id[i]
+          model_label <- ifelse(is.na(model_names[mid]), res$Model[i], model_names[mid])
           meta <- session_data$trained_models[[mid]]
-          cm <- meta$confusion
-          if (!is.null(cm)) {
-            model_label <- ifelse(is.na(model_names[mid]), meta$label %||% mid, model_names[mid])
-            confusion_blocks[[mid]] <- div(
-              class = "card-modern",
-              style = "margin-top: 16px;",
-              h5(icon("table"), paste("Матрица ошибок —", model_label)),
-              DT::renderDT({
-                DT::datatable(as.data.frame.matrix(cm),
-                              options = list(pageLength = 10, scrollX = TRUE, ordering = FALSE),
-                              rownames = TRUE)
-              })
+          
+          # Информация о модели из таблицы
+          metrics_list <- list(
+            "Модель" = model_label,
+            "Accuracy" = res$Accuracy[i],
+            "Precision" = res$Precision[i],
+            "Recall" = res$Recall[i],
+            "F1" = res$F1[i],
+            "ROC_AUC" = res$ROC_AUC[i],
+            "PR_AUC" = res$PR_AUC[i],
+            "LogLoss" = res$LogLoss[i],
+            "Kappa" = res$Kappa[i],
+            "Время обучения (сек)" = res$TrainTime[i]
+          )
+          
+          # Параметры модели с информацией о задаче (берём из сохранённых данные)
+          target_var <- res$TargetVar[i]
+          train_ratio <- res$TrainRatio[i]
+          params_text <- paste0(
+            "Целевая переменная: ", target_var, "\n",
+            "Доля обучающей выборки: ", train_ratio, "\n\n",
+            res$Params[i]
+          )
+          
+          # Матрица ошибок
+          cm <- if (!is.null(meta)) meta$confusion else NULL
+          
+          model_cards[[mid]] <- div(
+            class = "card-modern",
+            style = "margin-top: 20px;",
+            tags$details(
+              style = "padding: 0;",
+              tags$summary(
+                style = "font-weight: 500; cursor: pointer; padding: 10px; background: #f9f9f9; border-radius: 4px;",
+                icon("chart-bar"),
+                model_label
+              ),
+              div(
+                style = "padding: 10px; margin-top: 10px;",
+                div(
+                  style = "display: flex; gap: 20px; flex-wrap: wrap;",
+                  div(
+                    style = "flex: 1; min-width: 300px;",
+                    h5("Метрики"),
+                    tags$ul(
+                      style = "list-style: none; padding: 0;",
+                      lapply(names(metrics_list), function(metric_name) {
+                        tags$li(
+                          style = "padding: 4px 0; border-bottom: 1px solid #eee;",
+                          tags$strong(paste0(metric_name, ": ")),
+                          tags$span(metrics_list[[metric_name]])
+                        )
+                      })
+                    )
+                  ),
+                  div(
+                    style = "flex: 2; min-width: 300px;",
+                    h5("Параметры"),
+                    tags$pre(
+                      style = "background: #f5f5f5; padding: 10px; border-radius: 4px; overflow-x: auto;",
+                      params_text
+                    )
+                  )
+                ),
+                if (!is.null(cm)) div(
+                  style = "margin-top: 16px;",
+                  h5(icon("table"), "Матрица ошибок"),
+                  DT::renderDT({
+                    DT::datatable(as.data.frame.matrix(cm),
+                                  options = list(pageLength = 10, scrollX = TRUE, ordering = FALSE),
+                                  rownames = TRUE)
+                  })
+                )
+              )
             )
-          }
+          )
         }
       }
       
-      # Добавляем колонку с кнопкой удаления в таблицу результатов
-      display_res <- res
+      # Таблица результатов (без params и служебных колонок)
+      display_res <- NULL
       if (!is.null(res)) {
-        # Удаляем колонку model_id из отображаемой таблицы
+        display_res <- res
         display_res$model_id <- NULL
+        display_res$Params <- NULL
+        display_res$TargetVar <- NULL
+        display_res$TrainRatio <- NULL
         
         # Переименовываем TrainTime в русское название для отображения
         display_res$`Время_обучения_сек` <- display_res$TrainTime
@@ -657,7 +735,7 @@ modelTrainingServer <- function(id, session_data) {
                         rownames = FALSE, escape = FALSE) %>%
             formatRound(columns = c("Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "PR_AUC", "LogLoss", "Kappa", "Время_обучения_сек"), digits = 2)
         }),
-        if (length(confusion_blocks) > 0) confusion_blocks
+        if (length(model_cards) > 0) model_cards
       )
     })
     
