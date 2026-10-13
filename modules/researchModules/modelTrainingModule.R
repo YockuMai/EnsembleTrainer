@@ -370,6 +370,30 @@ modelTrainingServer <- function(id, session_data) {
             # остальные сохраняем как есть
             existing_meta <- session_data$trained_models
             if (is.null(existing_meta)) existing_meta <- list()
+            
+            # ---- Проверка соответствия целевой переменной ----
+            # Целевая переменная, на которой только что обучены модели
+            new_target_var <- params_list$target_var
+            # Модели, обученные в текущей итерации (их целевая переменная заведомо совпадает)
+            current_ids <- names(trained_models_meta)
+            # Удаляем ранее сохранённые модели, чья целевая переменная не совпадает с новой
+            removed_ids <- character(0)
+            for (mid in names(existing_meta)) {
+              if (mid %in% current_ids) next
+              meta <- existing_meta[[mid]]
+              stored_target <- meta$target_var %||% NULL
+              # Если целевая переменная не указана или отличается — модель не подходит
+              if (is.null(stored_target) ||
+                  !identical(as.character(stored_target), as.character(new_target_var))) {
+                if (!is.null(meta$path) && file.exists(meta$path)) {
+                  try(file.remove(meta$path), silent = TRUE)
+                }
+                removed_ids <- c(removed_ids, mid)
+                existing_meta[[mid]] <- NULL
+              }
+            }
+            
+            # Перезаписываем модели, обученные в текущей итерации
             for (mid in names(trained_models_meta)) {
               existing_meta[[mid]] <- trained_models_meta[[mid]]
             }
@@ -380,10 +404,26 @@ modelTrainingServer <- function(id, session_data) {
               session_data$training_results <- final_results
             } else {
               existing_res <- session_data$training_results
+              # Удаляем строки удалённых моделей с несовпадающей целевой переменной
+              if (length(removed_ids) > 0) {
+                existing_res <- existing_res[!(existing_res$model_id %in% removed_ids), , drop = FALSE]
+              }
               for (mid in final_results$model_id) {
                 existing_res <- existing_res[existing_res$model_id != mid, , drop = FALSE]
               }
               session_data$training_results <- rbind(existing_res, final_results)
+              if (nrow(session_data$training_results) == 0) {
+                session_data$training_results <- NULL
+              }
+            }
+            
+            if (length(removed_ids) > 0) {
+              showNotification(
+                paste("Удалены сохранённые модели с другой целевой переменной:",
+                      paste(ifelse(is.na(model_names[removed_ids]), removed_ids, model_names[removed_ids]),
+                            collapse = ", ")),
+                type = "warning"
+              )
             }
             
             save_user_data(user_id, session_data)

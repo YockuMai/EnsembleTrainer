@@ -40,6 +40,7 @@ config.R
 # *.rds
 # *.rda
 session_data/
+experiments/
 # raw_data/
 # output/
 # results/
