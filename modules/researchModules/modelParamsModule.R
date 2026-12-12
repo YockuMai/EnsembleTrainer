@@ -207,8 +207,25 @@ modelParamsServer <- function(id, session_data) {
     }
     
     data_reactive <- reactive({ get_current_data() }) %>% bindEvent(
-      session_data$original_data_path, session_data$preprocess_path, ignoreNULL = FALSE
+      session_data$original_data_path, session_data$preprocess_path,
+      session_data$data_version, ignoreNULL = FALSE
     )
+
+    # ---- Синхронизация целевой переменной с актуальным набором данных ----
+    # После удаления столбца или смены его типа сохранённая целевая переменная
+    # может исчезнуть из списка факторных — тогда выбираем первую доступную
+    observeEvent(data_reactive(), {
+      params <- session_data$model_params
+      if (is.null(params)) return()
+      df <- data_reactive()
+      cat_cols <- if (is.null(df)) character(0) else names(df)[vapply(df, is.factor, logical(1))]
+      current <- params$target_var
+      if (length(cat_cols) == 0) {
+        if (!is.null(current)) session_data$model_params$target_var <- NULL
+      } else if (is.null(current) || !(current %in% cat_cols)) {
+        session_data$model_params$target_var <- cat_cols[1]
+      }
+    }, ignoreNULL = FALSE)
     
     output$models_checkbox_ui <- renderUI({
       req(session_data$model_params)
@@ -241,9 +258,17 @@ modelParamsServer <- function(id, session_data) {
     
     output$params_tabs <- renderUI({
       selected <- input$models_selected
-      if (is.null(selected) || length(selected) == 0)
-        return(div(class = "alert alert-info", style = "margin-top: 20px;",
-                   h4(icon("info-circle"), "Выберите хотя бы одну модель")))
+      if (is.null(selected) || length(selected) == 0) {
+        return(
+          div(class = "card-modern",
+            div(class = "empty-state",
+              div(class = "empty-state-icon", icon("check-square")),
+              h4("Выберите модели слева"),
+              p("Отметьте одну или несколько моделей — здесь появятся их параметры.")
+            )
+          )
+        )
+      }
       
       tabs <- lapply(selected, function(mid) {
         if (mid == "stack") {

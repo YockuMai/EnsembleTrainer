@@ -1,0 +1,317 @@
+/* ==========================================================================
+   Ensemble Trainer — дизайн-токены и базовая типографика
+   Bootstrap 5 / bslib. Без !important.
+   ========================================================================== */
+
+:root {
+  /* Бренд */
+  --primary: #2196F3;
+  --primary-hover: #1976D2;
+  --primary-active: #1565C0;
+  --primary-soft: #E8F3FE;
+  --primary-soft-2: #D3E8FD;
+  --accent: #4F46E5;
+  --accent-soft: #EEF0FE;
+
+  /* Семантика */
+  --success: #16A34A;
+  --success-soft: #EAF7EF;
+  --warning: #D97706;
+  --warning-soft: #FFF6E5;
+  --danger: #DC2626;
+  --danger-soft: #FDECEC;
+
+  /* Нейтральные */
+  --ink: #0F1B2D;
+  --text: #1B2A41;
+  --text-secondary: #5A6B85;
+  --text-muted: #8795AB;
+  --bg: #F5F8FC;
+  --surface: #FFFFFF;
+  --surface-2: #F8FAFD;
+  --surface-3: #EEF3F9;
+  --border: #E2EAF3;
+  --border-strong: #CBD8E6;
+
+  /* Геометрия */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
+
+  /* Тени */
+  --shadow-1: 0 1px 2px rgba(15, 27, 45, 0.06), 0 1px 3px rgba(15, 27, 45, 0.04);
+  --shadow-2: 0 6px 18px rgba(15, 27, 45, 0.08);
+  --shadow-3: 0 18px 44px rgba(15, 27, 45, 0.14);
+
+  /* Отступы (шаг 4px) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+
+  /* Типографика */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, -apple-system,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+  /* Каркас */
+  --header-h: 60px;
+  --focus-ring: 0 0 0 3px rgba(33, 150, 243, 0.28);
+}
+
+/* --------------------------------------------------------------------------
+   База
+   -------------------------------------------------------------------------- */
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Корневой контейнер страницы: отступы задаёт каркас приложения */
+.container-fluid {
+  width: 100%;
+  max-width: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  color: var(--ink);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  margin: 0 0 var(--space-3);
+}
+
+h1 { font-size: 1.8rem; }
+h2 { font-size: 1.45rem; }
+h3 { font-size: 1.2rem; }
+h4 { font-size: 1.05rem; }
+h5 { font-size: 1rem; }
+h6 { font-size: 0.92rem; }
+
+p {
+  margin: 0 0 var(--space-3);
+}
+
+a {
+  color: var(--primary-hover);
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+a:hover,
+a:focus {
+  color: var(--primary-active);
+  text-decoration: none;
+}
+
+strong, b {
+  font-weight: 650;
+}
+
+small,
+small.text-muted {
+  color: var(--text-muted);
+}
+
+code, pre, kbd, samp {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+pre {
+  background-color: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: var(--space-5) 0;
+}
+
+::selection {
+  background-color: var(--primary-soft-2);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+
+/* Скроллбары */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: var(--radius-pill);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+
+/* --------------------------------------------------------------------------
+   Базовые утилиты и элементы страницы
+   -------------------------------------------------------------------------- */
+
+.text-secondary { color: var(--text-secondary); }
+.text-muted { color: var(--text-muted); }
+.text-ink { color: var(--ink); }
+.text-primary-strong { color: var(--primary-hover); }
+
+.muted-note {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-4);
+}
+
+.page-header .page-title {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.page-header .page-subtitle {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.page-header .page-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 1.02rem;
+  font-weight: 650;
+  color: var(--ink);
+  margin: 0 0 var(--space-3);
+}
+
+.section-title i {
+  color: var(--primary);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-4);
+}
+
+.stack-2 > * + * { margin-top: var(--space-2); }
+.stack-3 > * + * { margin-top: var(--space-3); }
+.stack-4 > * + * { margin-top: var(--space-4); }
+
+/* Пустое состояние */
+.empty-state {
+  text-align: center;
+  padding: var(--space-7) var(--space-5);
+  color: var(--text-secondary);
+  background-color: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+}
+
+.empty-state .empty-state-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto var(--space-4);
+  border-radius: var(--radius-lg);
+  background-color: var(--primary-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.empty-state .empty-state-icon i {
+  font-size: 24px;
+  color: var(--primary);
+}
+
+.empty-state h4 {
+  margin: 0 0 var(--space-2);
+  color: var(--ink);
+  font-size: 1.05rem;
+}
+
+.empty-state p {
+  margin: 0 auto var(--space-4);
+  max-width: 420px;
+  font-size: 14px;
+}
+
+/* Скелетон загрузки */
+.skeleton {
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, var(--surface-3) 25%, var(--surface-2) 37%, var(--surface-3) 63%);
+  background-size: 400% 100%;
+  animation: skeleton-shimmer 1.4s ease infinite;
+}
+
+@keyframes skeleton-shimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+
+/* Плавное появление контента */
+.fade-in {
+  animation: fade-in 0.3s ease-out both;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}

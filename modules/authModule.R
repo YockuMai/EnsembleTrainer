@@ -1,31 +1,54 @@
 authUI <- function(id) {
   ns <- NS(id)
-  tagList(
-    div(class = "auth-container",
+  div(class = "auth-shell",
+    # Левая панель: бренд и короткое описание возможностей
+    div(class = "auth-brand",
+      div(class = "auth-brand-inner",
+        div(class = "auth-brand-logo", icon("graduation-cap")),
+        h1("Ensemble Trainer"),
+        p("Платформа для обучения ансамблей моделей машинного обучения"),
+        tags$ul(class = "auth-features",
+          tags$li(icon("check-circle"), " Пошаговые уроки с проверкой знаний"),
+          tags$li(icon("check-circle"), " Загрузка данных и предобработка"),
+          tags$li(icon("check-circle"), " Обучение, сравнение и интерпретация моделей"),
+          tags$li(icon("check-circle"), " Сохранение экспериментов и прогресса")
+        )
+      )
+    ),
+    # Правая панель: форма входа
+    div(class = "auth-panel",
       div(class = "auth-card",
         div(class = "auth-logo",
-          div(class = "logo-icon",
-            icon("graduation-cap")
-          ),
-          h1("Ensemble Trainer"),
-          p("Платформа для обучения ансамблей моделей машинного обучения")
+          div(class = "logo-icon", icon("graduation-cap")),
+          h2("Вход в систему"),
+          p("Введите логин и пароль, чтобы продолжить")
         ),
-        div(
-          textInput(ns("login_username"), "Логин",
-                    placeholder = "Введите ваш логин"),
+        textInput(ns("login_username"), "Логин",
+                  placeholder = "Введите ваш логин"),
+        div(class = "password-field",
           passwordInput(ns("login_password"), "Пароль",
                         placeholder = "Введите ваш пароль"),
-          br(),
+          tags$button(
+            type = "button",
+            class = "password-toggle",
+            `aria-label` = "Показать пароль",
+            onclick = "togglePassword(this)",
+            icon("eye")
+          )
+        ),
+        div(class = "auth-message",
+          htmlOutput(ns("login_message"))
+        ),
+        div(class = "auth-actions",
           actionButton(ns("login_btn"), "Войти",
                        class = "btn-primary btn-lg auth-btn",
                        icon = icon("sign-in")),
           actionButton(ns("register_btn"), "Зарегистрироваться",
                        class = "btn-secondary btn-lg auth-btn",
-                       icon = icon("user-plus")),
-          div(class = "auth-message",
-            htmlOutput(ns("login_message"))
-          )
-        )
+                       icon = icon("user-plus"))
+        ),
+        p(class = "auth-note",
+          "Нет аккаунта? Нажмите «Зарегистрироваться» — он создастся автоматически.")
       )
     )
   )

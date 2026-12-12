@@ -22,7 +22,7 @@ modelTrainingUI <- function(id) {
             inputId = ns("save_exp_btn"),
             label = "Сохранить эксперимент",
             icon = icon("save"),
-            class = "btn-success"
+            class = "btn-secondary"
           ),
           uiOutput(ns("cancel_btn_ui"))
         ),
@@ -265,12 +265,8 @@ modelTrainingServer <- function(id, session_data) {
     # ---- Автоматическая очистка моделей при удалении данных ----
     observeEvent(c(session_data$original_data_path, session_data$preprocess_path), {
       if (is.null(session_data$original_data_path) && is.null(session_data$preprocess_path)) {
-        if (length(session_data$trained_models) > 0) {
-          for (meta in session_data$trained_models) {
-            if (file.exists(meta$path)) file.remove(meta$path)
-          }
-          session_data$trained_models <- list()
-          session_data$training_results <- NULL
+        removed <- clear_trained_models(session_data)
+        if (removed > 0) {
           user_id <- session_data$user_id
           if (!is.null(user_id)) {
             save_user_data(user_id, session_data)
@@ -305,7 +301,9 @@ modelTrainingServer <- function(id, session_data) {
       status_dir = NULL,
       model_statuses = list(),
       completed_models = list(),  # model_id -> время завершения (Sys.time)
-      data_filename = NULL
+      data_filename = NULL,
+      feature_schema = NULL,      # признаки, на которых обучались модели
+      target_levels = NULL        # уровни целевой переменной при обучении
     )
     
     # ---- Кнопка отмены обучения ----
@@ -359,6 +357,8 @@ modelTrainingServer <- function(id, session_data) {
       training_state$status_dir <- NULL
       training_state$model_statuses <- list()
       training_state$completed_models <- list()
+      training_state$feature_schema <- NULL
+      training_state$target_levels <- NULL
       
       showNotification("Обучение отменено", type = "warning")
       gc()
@@ -431,10 +431,14 @@ modelTrainingServer <- function(id, session_data) {
         ordered_models <- training_state$ordered_models
         user_id <- training_state$user_id
         data_filename <- training_state$data_filename
+        feature_schema <- training_state$feature_schema
+        target_levels <- training_state$target_levels
         
         # Сбрасываем состояние
         training_state$running <- FALSE
         training_state$result_path <- NULL
+        training_state$feature_schema <- NULL
+        training_state$target_levels <- NULL
         
         # Обрабатываем результаты
         if (is.list(raw_results)) {
@@ -459,7 +463,9 @@ modelTrainingServer <- function(id, session_data) {
                 confusion = attr(res$metrics, "confusion"),
                 target_var = params_list$target_var,
                 train_ratio = params_list$train_ratio,
-                data_filename = data_filename
+                data_filename = data_filename,
+                features = feature_schema,
+                target_levels = target_levels
               )
               
               results_all[[res$model_id]] <- data.frame(
@@ -603,6 +609,13 @@ modelTrainingServer <- function(id, session_data) {
       
       # Получаем имя файла данных для отображения
       data_filename <- session_data$original_data_name %||% "N/A"
+
+      # ---- Схема признаков, на которых обучаются модели ----
+      # Сохраняется в метаданных модели, чтобы прогнозирование использовало
+      # именно эти признаки (имена, типы, уровни) даже если данные потом
+      # изменились: столбцы переименованы, удалены или заменена целевая
+      feature_schema <- build_feature_schema(train_data, exclude = target)
+      target_levels <- levels(train_data[[target]])
       
       # ---- Запуск фонового обучения (отдельный процесс) ----
       # Сохраняем данные во временные файлы
@@ -647,6 +660,8 @@ modelTrainingServer <- function(id, session_data) {
       )
       training_state$completed_models <- list()
       training_state$data_filename <- data_filename
+      training_state$feature_schema <- feature_schema
+      training_state$target_levels <- target_levels
       
       showNotification(
         paste("Запущено последовательное обучение", length(ordered_models), "моделей в фоне..."),
@@ -815,7 +830,27 @@ modelTrainingServer <- function(id, session_data) {
     # ---- Карточки моделей (результаты по каждой модели) ----
     output$results_output <- renderUI({
       res <- session_data$training_results
-      if (is.null(res) || nrow(res) == 0) return(NULL)
+      if (is.null(res) || nrow(res) == 0) {
+        # Пока идёт обучение, пустое состояние не нужно — его заменяет
+        # индикатор прогресса (training_status_ui)
+        if (isTRUE(training_state$running)) return(NULL)
+
+        return(
+          div(
+            class = "card-modern",
+            div(
+              class = "empty-state",
+              div(class = "empty-state-icon", icon("robot")),
+              h4("Модели ещё не обучены"),
+              p(paste(
+                "Выберите модели и настройте параметры на шаге",
+                "«Выбор моделей и настройка параметров»,",
+                "затем запустите обучение — результаты появятся здесь."
+              ))
+            )
+          )
+        )
+      }
 
       model_cards <- list()
       for (i in seq_len(nrow(res))) {
@@ -854,51 +889,43 @@ modelTrainingServer <- function(id, session_data) {
         interpretation <- interpret_model_results(model_metrics, cm)
 
         model_cards[[mid]] <- div(
-          class = "card-modern",
-          style = "margin-top: 20px;",
+          class = "card-modern model-card",
           tags$details(
-            style = "padding: 0;",
+            class = "model-card-details",
             tags$summary(
-              style = "font-weight: 500; cursor: pointer; padding: 10px; background: #f9f9f9; border-radius: 4px;",
+              class = "model-card-summary",
               icon("chart-bar"),
-              model_label
+              span(model_label)
             ),
-            div(
-              style = "padding: 10px; margin-top: 10px;",
-
-              div(
-                style = "display: flex; gap: 20px; flex-wrap: wrap;",
-                div(
-                  style = "flex: 1; min-width: 300px;",
+            div(class = "model-card-body",
+              div(class = "model-card-grid",
+                div(class = "model-metrics-col",
                   h5("Метрики"),
                   tags$ul(
-                    style = "list-style: none; padding: 0;",
+                    class = "model-metrics",
                     lapply(names(metrics_list), function(metric_name) {
                       tags$li(
-                        style = "padding: 4px 0; border-bottom: 1px solid #eee;",
-                        tags$strong(paste0(metric_name, ": ")),
-                        tags$span(metrics_list[[metric_name]])
+                        class = "model-metric-row",
+                        tags$span(class = "model-metric-name", metric_name),
+                        tags$strong(class = "model-metric-value",
+                                    metrics_list[[metric_name]])
                       )
                     })
                   )
                 ),
                 div(
-                  style = "flex: 2; min-width: 300px;",
+                  class = "model-params-col",
                   h5("Параметры"),
-                  tags$pre(
-                    style = "background: #f5f5f5; padding: 10px; border-radius: 4px; overflow-x: auto;",
-                    params_text
-                  )
+                  tags$pre(params_text)
                 )
               ),
               if (!is.null(cm)) div(
-                style = "margin-top: 16px;",
+                class = "model-section",
                 h5(icon("table"), "Матрица ошибок"),
                 confusion_matrix_table(cm)
               ),
               div(
                 class = "model-interpretation",
-                style = "margin-top: 16px;",
                 h5(icon("lightbulb"), "Интерпретация результатов"),
                 div(class = paste("interpretation-grade", interpretation$grade_class),
                     interpretation$grade_label),

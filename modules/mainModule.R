@@ -6,6 +6,9 @@ source("R/stacking_utils.R")
 source("R/model_interpretation.R")
 source("R/lessons_data.R")
 
+source("modules/ui/theme.R")
+source("modules/ui/shell.R")
+
 source("modules/authModule.R")
 source("modules/appModule.R")
 
@@ -45,12 +48,11 @@ resetIdleTimer();
 ", IDLE_TIMEOUT_MS)
 
 create_ui <- function() {
-  css_content <- paste(readLines("www/custom.css", warn = FALSE), collapse = "\n")
-  ui <- fluidPage(
+  ui <- bslib::page_fluid(
+    theme = app_theme(),
     tags$head(
-      tags$style(type = "text/css", HTML(css_content)),
-      tags$link(rel = "stylesheet", 
-                href = "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css"),
+      app_css(),
+      tags$script(HTML(app_js())),
       tags$script(HTML(idle_js))
     ),
     router_ui(
@@ -61,6 +63,12 @@ create_ui <- function() {
       route("history", history_page())
     )
   )
+
+  # Регистрируем www/css и каталоги зависимостей (bootstrap, font-awesome,
+  # DataTables и т.д.), иначе браузер получит 404 на все стили и скрипты
+  register_ui_assets(ui)
+
+  ui
 }
 
 # ---- Общая процедура выхода из системы ----

@@ -21,6 +21,8 @@ pr_auc <- function(bin_true, scores) {
 
 calc_metrics <- function(probs, true) {
   classes <- levels(true)
+  if (is.null(classes)) classes <- sort(unique(as.character(true)))
+  true <- factor(as.character(true), levels = classes)
   pred <- classes[apply(probs, 1, which.max)]
   acc <- mean(pred == true)
   
@@ -61,8 +63,14 @@ calc_metrics <- function(probs, true) {
   # Kappa (Cohen's kappa)
   kappa_val <- as.numeric(caret::postResample(pred, true)["Kappa"])
   
-  # Матрица ошибок
-  confusion <- table(Predicted = pred, Actual = true)
+  # Матрица ошибок.
+  # И предсказания, и факт приводим к полному списку классов (levels целевой
+  # переменной), иначе классы, которые модель ни разу не предсказала, выпадают
+  # из строк и матрица получается прямоугольной (часть классов теряется).
+  confusion <- table(
+    Predicted = factor(pred, levels = classes),
+    Actual = factor(as.character(true), levels = classes)
+  )
   
   metrics <- c(Accuracy = acc, Precision = macro_prec, Recall = macro_rec, F1 = macro_f1,
                ROC_AUC = macro_auc, PR_AUC = macro_pr_auc, LogLoss = logloss, Kappa = kappa_val)

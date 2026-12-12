@@ -1,0 +1,286 @@
+/* ==========================================================================
+   Каркас приложения: шапка, навигация, контент
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Маршрутизация (shiny.router)
+   Скрытые маршруты пакет убирает через max-height: 0, но у .app-shell и
+   .auth-shell задан min-height: 100vh, а min-height всегда сильнее max-height.
+   Из-за этого каждая невидимая страница занимала целый экран: документ
+   растягивался на N экранов, и контент оказывался «где-то посередине».
+   -------------------------------------------------------------------------- */
+
+.router-hidden {
+  min-height: 0 !important;
+  height: 0 !important;
+  max-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg);
+}
+
+/* --------------------------------------------------------------------------
+   Шапка
+   -------------------------------------------------------------------------- */
+
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 1030;
+  background-color: rgba(255, 255, 255, 0.92);
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1px solid var(--border);
+}
+
+.app-header-inner {
+  width: 100%;
+  padding: 0 var(--space-7);
+  height: var(--header-h);
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+/* Логотип и название */
+.app-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: inherit;
+  text-decoration: none;
+  flex: 0 0 auto;
+}
+
+.app-title:hover,
+.app-title:focus {
+  color: inherit;
+  opacity: 0.9;
+}
+
+.app-title .logo-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, var(--primary) 0%, #1E88E5 60%, #1565C0 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 14px rgba(33, 150, 243, 0.28);
+}
+
+.app-title .logo-icon i {
+  color: #FFFFFF;
+  font-size: 18px;
+}
+
+.app-title-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.app-title-main {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.app-title-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+/* Навигация */
+.app-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.app-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.app-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 9px 14px;
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.app-nav-link i {
+  font-size: 14px;
+  color: var(--text-muted);
+  transition: color 0.16s ease;
+}
+
+.app-nav-link:hover,
+.app-nav-link:focus {
+  background-color: var(--primary-soft);
+  color: var(--primary-hover);
+}
+
+.app-nav-link:hover i,
+.app-nav-link:focus i {
+  color: var(--primary);
+}
+
+.app-nav-link.is-active {
+  background-color: var(--primary-soft);
+  color: var(--primary-hover);
+  font-weight: 650;
+}
+
+
+/* --------------------------------------------------------------------------
+   Кнопка выхода (единственное действие справа в шапке)
+   -------------------------------------------------------------------------- */
+
+.btn-logout {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 9px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 550;
+  text-decoration: none;
+  box-shadow: var(--shadow-1);
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.btn-logout:hover,
+.btn-logout:focus {
+  border-color: var(--danger);
+  background-color: var(--danger-soft);
+  color: var(--danger);
+  text-decoration: none;
+}
+
+.btn-logout i {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.btn-logout:hover i,
+.btn-logout:focus i {
+  color: var(--danger);
+}
+
+
+/* --------------------------------------------------------------------------
+   Контент
+   -------------------------------------------------------------------------- */
+
+/* Контент занимает всю ширину окна: интерфейс — рабочая панель с таблицами,
+   поэтому «воздух» по бокам только мешал (ограничение ширины убрано). */
+.app-content {
+  flex: 1 1 auto;
+  width: 100%;
+  padding: var(--space-4) var(--space-7) var(--space-7);
+}
+
+/* --------------------------------------------------------------------------
+   Адаптив
+   -------------------------------------------------------------------------- */
+
+@media (max-width: 1200px) {
+  .app-header-inner,
+  .app-content {
+    padding-left: var(--space-5);
+    padding-right: var(--space-5);
+  }
+
+  .app-title-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 992px) {
+  .app-header-inner {
+    height: auto;
+    min-height: 64px;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding-top: var(--space-2);
+    padding-bottom: var(--space-2);
+  }
+
+  .app-nav {
+    order: 3;
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-bottom: 2px;
+  }
+
+  .app-nav-link {
+    padding: 8px 12px;
+  }
+
+  .app-header-actions {
+    margin-left: auto;
+  }
+
+  .app-content {
+    padding: var(--space-5) var(--space-4) var(--space-7);
+  }
+}
+
+@media (max-width: 576px) {
+  .app-nav-link span {
+    display: none;
+  }
+
+  .app-nav-link {
+    padding: 8px 10px;
+  }
+
+  .app-nav-link i {
+    font-size: 16px;
+  }
+
+  .btn-logout span {
+    display: none;
+  }
+
+  .app-content {
+    padding: var(--space-4) var(--space-3) var(--space-6);
+  }
+}
+
+.app-nav-link.is-active i {
+  color: var(--primary);
+}
+
+/* Действия справа */
+.app-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 0 auto;
+}

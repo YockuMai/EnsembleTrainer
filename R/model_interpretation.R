@@ -17,28 +17,31 @@ align_confusion_matrix <- function(cm) {
   m <- as.matrix(cm)
   storage.mode(m) <- "numeric"
 
-  actual <- colnames(m)
   predicted <- rownames(m)
-  if (is.null(actual)) actual <- predicted
-  if (is.null(actual)) actual <- as.character(seq_len(ncol(m)))
+  actual <- colnames(m)
 
-  if (nrow(m) != ncol(m) || nrow(m) != length(actual)) {
-    k <- min(nrow(m), ncol(m), length(actual))
+  # Матрица без имён классов — просто нумеруем (уже квадратная)
+  if (is.null(predicted) && is.null(actual)) {
+    k <- min(nrow(m), ncol(m))
     m <- m[seq_len(k), seq_len(k), drop = FALSE]
-    actual <- actual[seq_len(k)]
-    predicted <- rownames(m)
+    rownames(m) <- colnames(m) <- as.character(seq_len(k))
+    return(list(m = m, classes = colnames(m)))
   }
+  if (is.null(actual)) actual <- predicted
+  if (is.null(predicted)) predicted <- actual
 
-  # Порядок строк подгоняем под порядок столбцов
-  if (!is.null(predicted) && !identical(predicted, actual)) {
-    ord <- match(actual, predicted)
-    if (!anyNA(ord)) m <- m[ord, , drop = FALSE]
-  }
+  # Полный список классов: сначала фактические (порядок уровней целевой
+  # переменной), затем предсказанные, которых нет среди фактических.
+  # Недостающие строки/столбцы добиваем нулями — так редкие классы не теряются,
+  # даже если модель их ни разу не предсказала (и для матриц, сохранённых
+  # старой версией расчёта метрик).
+  classes <- unique(c(actual, predicted))
+  k <- length(classes)
 
-  rownames(m) <- actual
-  colnames(m) <- actual
+  full <- matrix(0, nrow = k, ncol = k, dimnames = list(classes, classes))
+  full[predicted, actual] <- full[predicted, actual] + m[predicted, actual, drop = FALSE]
 
-  list(m = m, classes = actual)
+  list(m = full, classes = classes)
 }
 
 # ---------------------------------------------------------------------------

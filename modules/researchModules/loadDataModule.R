@@ -26,7 +26,7 @@ loadDataUI <- function(id) {
                      icon = icon("upload"),
                      style = "width: 100%; margin-bottom: 10px;"),
         actionButton(ns("clear"), "Очистить данные",
-                     class = "btn-warning",
+                     class = "btn-outline",
                      icon = icon("trash"),
                      style = "width: 100%;")
       )
@@ -45,11 +45,17 @@ loadDataServer <- function(id, session_data) {
   moduleServer(id, function(input, output, session) {
     
     # Функция для чтения данных с диска (для отображения)
+    # Подписываемся и на версию данных: файл original_data.fst перезаписывается
+    # по тому же пути, поэтому путь сам по себе не сигнализирует об изменении
     get_original_data <- reactive({
       path <- session_data$original_data_path
       if (is.null(path) || !file.exists(path)) return(NULL)
       load_data_frame(path)
-    })
+    }) %>% bindEvent(
+      session_data$original_data_path,
+      session_data$data_version,
+      ignoreNULL = FALSE
+    )
     
     observeEvent(input$load, {
       req(input$file)
@@ -64,8 +70,24 @@ loadDataServer <- function(id, session_data) {
         user_id <- session_data$user_id
         req(user_id)
         fst_path <- save_data_frame(df, user_id, "original_data")
+
+        # Новый CSV перезаписывает original_data.fst (путь не меняется),
+        # поэтому сообщаем об изменении версией данных
+        had_preprocess <- !is.null(session_data$preprocess_path)
+
+        # Предобработка относилась к предыдущему датасету — удаляем её файл
+        if (had_preprocess && file.exists(session_data$preprocess_path)) {
+          try(file.remove(session_data$preprocess_path), silent = TRUE)
+        }
+        session_data$preprocess_path <- NULL
         session_data$original_data_path <- fst_path
         session_data$original_data_name <- input$file$name
+
+        # Модели обучены на предыдущем датасете и к новым данным неприменимы
+        removed_models <- clear_trained_models(session_data)
+
+        bump_data_version(session_data)
+        save_user_data(user_id, session_data)
         
         # Освобождаем память
         rm(df)
@@ -82,6 +104,12 @@ loadDataServer <- function(id, session_data) {
         } else {
           paste("Данные загружены с разделителем:", sep_display)
         }
+        if (had_preprocess) {
+          msg <- paste0(msg, " Предыдущая предобработка сброшена.")
+        }
+        if (removed_models > 0) {
+          msg <- paste0(msg, " Обученные модели удалены.")
+        }
         showNotification(msg, type = "message")
       }, error = function(e) {
         showNotification(paste("Ошибка:", e$message), type = "error")
@@ -96,7 +124,26 @@ loadDataServer <- function(id, session_data) {
         if (!is.null(path) && file.exists(path)) file.remove(path)
         session_data[[obj]] <- NULL
       }
-      showNotification("Исходные данные очищены", type = "message")
+      # Данные удалены — предобработанный файл больше не актуален
+      if (!is.null(session_data$preprocess_path) &&
+          file.exists(session_data$preprocess_path)) {
+        try(file.remove(session_data$preprocess_path), silent = TRUE)
+      }
+      session_data$preprocess_path <- NULL
+      # Модели обучены на удалённом датасете — очищаем
+      removed_models <- clear_trained_models(session_data)
+      bump_data_version(session_data)
+      if (!is.null(session_data$user_id)) {
+        save_user_data(session_data$user_id, session_data)
+      }
+      showNotification(
+        if (removed_models > 0) {
+          "Исходные данные и обученные модели очищены"
+        } else {
+          "Исходные данные очищены"
+        },
+        type = "message"
+      )
     })
     
     output$dataTable <- DT::renderDT({

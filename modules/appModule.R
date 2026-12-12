@@ -11,35 +11,9 @@ login_page <- function() {
 
 # ---- Общий layout с шапкой ----
 app_page <- function(content) {
-  div(class = "app-container",
-    div(class = "app-header",
-      # Иконка Ensemble Trainer — кликабельная ссылка на выбор режима
-      actionLink("home_btn",
-        div(class = "app-title",
-          div(class = "logo-icon", icon("graduation-cap")),
-          h2("Ensemble Trainer")
-        )
-      ),
-      # Выпадающее меню вместо кнопки "Выйти"
-      div(class = "dropdown",
-        actionButton("user_menu_btn", "Меню",
-                     class = "btn-primary",
-                     icon = icon("user")),
-        div(class = "dropdown-menu dropdown-menu-right",
-          actionLink("menu_learning_btn", icon("graduation-cap"), "Обучение",
-                     class = "dropdown-item"),
-          actionLink("menu_research_btn", icon("flask"), "Эксперименты",
-                     class = "dropdown-item"),
-          actionLink("history_btn", icon("history"), "История экспериментов",
-                     class = "dropdown-item"),
-          actionLink("logout_btn", icon("sign-out"), "Выйти",
-                     class = "dropdown-item")
-        )
-      )
-    ),
-    div(class = "app-content",
-      content
-    )
+  div(class = "app-shell",
+    app_header(),
+    tags$main(class = "app-content", content)
   )
 }
 

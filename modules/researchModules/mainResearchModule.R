@@ -1,52 +1,26 @@
 practice_ui <- function() {
-  tabsetPanel(
-    tabPanel("Загрузка данных",
-      div(class = "card-modern",
-        div(class = "card-header-modern",
-          h4(icon("upload"), "Загрузка данных"),
-          p("Загрузите CSV-файл с данными для анализа", 
-            style = "color: var(--text-muted); margin: 0;")
-        ),
+  tagList(
+    div(class = "page-header",
+      div(
+        h1(class = "page-title", "Эксперименты"),
+        p(class = "page-subtitle",
+          "Полный цикл: данные → предобработка → модели → обучение → прогноз")
+      )
+    ),
+    tabsetPanel(
+      tabPanel(tagList(icon("cloud-upload"), "Загрузка данных"),
         loadDataUI("load")
-      )
-    ),
-    tabPanel("Предобработка",
-      div(class = "card-modern",
-        div(class = "card-header-modern",
-          h4(icon("sliders"), "Предобработка данных"),
-          p("Очистка, преобразование и подготовка данных", 
-            style = "color: var(--text-muted); margin: 0;")
-        ),
+      ),
+      tabPanel(tagList(icon("sliders"), "Предобработка"),
         preprocessUI("preprocess")
-      )
-    ),
-    tabPanel("Выбор моделей и настройка параметров",
-      div(class = "card-modern",
-        div(class = "card-header-modern",
-          h4(icon("cogs"), "Параметры моделей"),
-          p("Настройте гиперпараметры выбранных моделей", 
-            style = "color: var(--text-muted); margin: 0;")
-        ),
+      ),
+      tabPanel(tagList(icon("cogs"), "Выбор моделей и настройка параметров"),
         modelParamsUI("model_params")
-      )
-    ),
-    tabPanel("Обучение моделей",
-      div(class = "card-modern",
-        div(class = "card-header-modern",
-          h4(icon("play-circle"), "Обучение моделей"),
-          p("Запустите обучение выбранных моделей", 
-            style = "color: var(--text-muted); margin: 0;")
-        ),
+      ),
+      tabPanel(tagList(icon("play-circle"), "Обучение моделей"),
         modelTrainingUI("model_training")
-      )
-    ),
-    tabPanel("Прогнозирование",
-      div(class = "card-modern",
-        div(class = "card-header-modern",
-          h4(icon("line-chart"), "Прогнозирование"),
-          p("Сделайте предсказания с помощью обученных моделей", 
-            style = "color: var(--text-muted); margin: 0;")
-        ),
+      ),
+      tabPanel(tagList(icon("line-chart"), "Прогнозирование"),
         predictionUI("prediction")
       )
     )
