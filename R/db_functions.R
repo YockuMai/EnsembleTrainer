@@ -33,11 +33,18 @@ init_db <- function() {
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      user_id INTEGER NOT NULL,
      name TEXT NOT NULL,
+     description TEXT,                 -- Пользовательское описание эксперимента
      data_path TEXT NOT NULL,          -- Путь к RDS файлу с сессионными данными
      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
      FOREIGN KEY (user_id) REFERENCES users(id)
      )
    ")
+
+   # Миграция: в БД, созданных до появления описания, колонки ещё нет
+   exp_cols <- dbGetQuery(conn, "PRAGMA table_info(experiments)")$name
+   if (!"description" %in% exp_cols) {
+     dbExecute(conn, "ALTER TABLE experiments ADD COLUMN description TEXT")
+   }
  }
 
 register_user <- function(username, password) {
@@ -80,7 +87,8 @@ authenticate_user <- function(username, password) {
 
 # Сохранение эксперимента: копируем файлы данных и моделей в директорию эксперимента
 # (быстро, без сериализации больших объектов в память)
-save_experiment <- function(user_id, name, session_data, base_path = "experiments") {
+save_experiment <- function(user_id, name, session_data, description = NULL,
+                            base_path = "experiments") {
   if (is.null(user_id)) return(list(success = FALSE, message = "Пользователь не авторизован"))
   
   # Создаём директорию для экспериментов пользователя
@@ -130,8 +138,13 @@ save_experiment <- function(user_id, name, session_data, base_path = "experiment
   on.exit(dbDisconnect(conn))
   
   tryCatch({
-    dbExecute(conn, "INSERT INTO experiments (user_id, name, data_path) VALUES (?, ?, ?)",
-              params = list(user_id, name, data_path))
+    # NULL/NA в DBI-параметрах не допускается — пустое описание пишем как NA
+    desc_value <- if (is.null(description) || is.na(description)) "" else trimws(description)
+    if (!nzchar(desc_value)) desc_value <- NA_character_
+
+    dbExecute(conn,
+              "INSERT INTO experiments (user_id, name, description, data_path) VALUES (?, ?, ?, ?)",
+              params = list(user_id, name, desc_value, data_path))
     list(success = TRUE, message = "Эксперимент сохранён", data_path = data_path)
   }, error = function(e) {
     if (file.exists(data_path)) unlink(data_path)
@@ -144,7 +157,7 @@ list_experiments <- function(user_id) {
   if (is.null(user_id)) return(data.frame())
   conn <- get_db_conn()
   on.exit(dbDisconnect(conn))
-  dbGetQuery(conn, "SELECT id, name, data_path, created_at FROM experiments WHERE user_id = ? ORDER BY created_at DESC",
+  dbGetQuery(conn, "SELECT id, name, description, data_path, created_at FROM experiments WHERE user_id = ? ORDER BY created_at DESC",
              params = list(user_id))
 }
 
@@ -155,12 +168,18 @@ load_experiment <- function(user_id, experiment_id, base_path = "experiments",
   if (is.null(user_id)) return(NULL)
   conn <- get_db_conn()
   on.exit(dbDisconnect(conn))
-  res <- dbGetQuery(conn, "SELECT data_path FROM experiments WHERE id = ? AND user_id = ?",
+  res <- dbGetQuery(conn, "SELECT data_path, description FROM experiments WHERE id = ? AND user_id = ?",
                     params = list(experiment_id, user_id))
   if (nrow(res) == 0) return(NULL)
   data_path <- res$data_path[1]
   if (!file.exists(data_path)) return(NULL)
   exp_data <- readRDS(data_path)
+
+  # Описание эксперимента сохраняем в сессию — оно описывает загруженные данные
+  exp_desc <- res$description[1]
+  if (!is.null(exp_desc) && !is.na(exp_desc) && nzchar(exp_desc)) {
+    exp_data$data_description <- exp_desc
+  }
   
   # Копируем FST-файлы данных обратно в session_data пользователя
   user_dir <- file.path(session_base_path, paste0("user_", user_id))
@@ -256,7 +275,7 @@ save_user_data <- function(user_id, session_data, base_path = "session_data") {
   on.exit(dbDisconnect(conn))
   
   # Список ключей, которые мы сохраняем как файлы (пути или RDS)
-  managed_keys <- c("original_data_path", "original_data_name", "preprocess_path", 
+  managed_keys <- c("original_data_path", "original_data_name", "data_description", "preprocess_path", 
                     "model_params", "training_results", "trained_models",
                     "lesson_progress")
   
@@ -283,7 +302,7 @@ save_user_data <- function(user_id, session_data, base_path = "session_data") {
           params = list(user_id, key, value, file_size)
         )
       }
-    } else if (key %in% c("original_data_name", "model_params", "training_results", "trained_models", "lesson_progress")) {
+    } else if (key %in% c("original_data_name", "data_description", "model_params", "training_results", "trained_models", "lesson_progress")) {
       rds_path <- file.path(user_dir, paste0(key, ".rds"))
       saveRDS(value, rds_path)
       file_size <- file.info(rds_path)$size
@@ -321,7 +340,7 @@ load_user_data <- function(user_id, base_path = "session_data") {
     if (key %in% c("original_data_path", "preprocess_path")) {
       # Это пути к FST файлам – сохраняем как строку
       session_data[[key]] <- path
-    } else if (key %in% c("model_params", "training_results", "trained_models", "lesson_progress")) {
+    } else if (key %in% c("data_description", "model_params", "training_results", "trained_models", "lesson_progress")) {
       # Это RDS файлы с метаданными
       session_data[[key]] <- readRDS(path)
     } else {

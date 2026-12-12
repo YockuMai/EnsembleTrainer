@@ -42,13 +42,18 @@ experimentHistoryServer <- function(id, session_data) {
         exp_id <- exps$id[i]
         exp_name <- exps$name[i]
         exp_date <- exps$created_at[i]
-        
+        exp_desc <- if ("description" %in% names(exps)) exps$description[i] else NULL
+
         div(
           class = "card-modern",
           style = "margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;",
           div(
             h5(icon("flask"), exp_name, style = "margin: 0;"),
-            p(exp_date, style = "color: var(--text-muted); margin: 4px 0 0; font-size: 14px;")
+            p(paste("Сохранён:", exp_date),
+              style = "color: var(--text-muted); margin: 4px 0 0; font-size: 14px;"),
+            if (!is.null(exp_desc) && !is.na(exp_desc) && nzchar(exp_desc)) {
+              p(exp_desc, style = "color: var(--text-muted); margin: 6px 0 0; font-size: 14px; white-space: pre-wrap;")
+            }
           ),
           div(
             style = "display: flex; gap: 8px;",

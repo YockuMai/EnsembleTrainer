@@ -70,3 +70,48 @@ load_csv <- function(filepath, sep = NULL, stringsAsFactors = FALSE) {
   
   return(list(data = df, sep = sep))
 }
+
+# =============================================================================
+# Встроенные наборы данных
+# =============================================================================
+
+# Наборы, доступные в модуле загрузки без собственного файла.
+# file — путь относительно корня приложения (main.R запускается из него).
+builtin_datasets <- list(
+  penguins = list(
+    label = "Пингвины Палмера (penguins)",
+    file = file.path("data", "penguins.csv"),
+    description = paste(
+      "344 наблюдения, 8 признаков: вид, остров, длина и глубина клюва,",
+      "длина ласт, масса тела, пол и год наблюдения.",
+      "Содержит пропуски, поэтому удобен для демонстрации предобработки."
+    )
+  )
+)
+
+# Варианты для selectInput: значения — ключи, подписи — названия наборов
+builtin_dataset_choices <- function() {
+  setNames(
+    names(builtin_datasets),
+    vapply(builtin_datasets, function(x) x$label, character(1))
+  )
+}
+
+#' Загрузка встроенного набора данных по ключу
+#' @param key ключ набора из builtin_datasets
+#' @param stringsAsFactors преобразовывать строки в факторы?
+#' @return список с элементами data, sep и name (человекочитаемое имя набора)
+#' @throws ошибка, если набор неизвестен или его файл отсутствует
+load_builtin_dataset <- function(key, stringsAsFactors = TRUE) {
+  meta <- builtin_datasets[[key]]
+  if (is.null(meta)) {
+    stop("Неизвестный встроенный набор данных: ", key)
+  }
+  if (!file.exists(meta$file)) {
+    stop("Файл встроенного набора не найден: ", meta$file)
+  }
+
+  res <- load_csv(meta$file, sep = ",", stringsAsFactors = stringsAsFactors)
+  res$name <- meta$label
+  res
+}

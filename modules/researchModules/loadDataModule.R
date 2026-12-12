@@ -7,18 +7,35 @@ loadDataUI <- function(id) {
       width = 3,
       div(class = "card-modern",
         h4(icon("cloud-upload"), "Загрузка файла"),
-        fileInput(ns("file"), "Выберите CSV файл",
-                  accept = c(".csv"),
-                  buttonLabel = "Обзор...",
-                  placeholder = "Файл не выбран"),
-        selectInput(ns("sep"), "Разделитель:",
-                    choices = c("Автоматически" = "auto",
-                                "Точка с запятой (;)" = ";",
-                                "Запятая (,)" = ",",
-                                "Табуляция (\t)" = "\t",
-                                "Пайп (|)" = "|"),
-                    selected = "auto",
-                    selectize = FALSE),
+        radioButtons(ns("data_source"), "Источник данных",
+                     choices = c("Свой CSV-файл" = "file",
+                                 "Встроенный набор" = "builtin"),
+                     selected = "file"),
+        conditionalPanel(
+          condition = sprintf("input['%s'] == 'file'", ns("data_source")),
+          fileInput(ns("file"), "Выберите CSV файл",
+                    accept = c(".csv"),
+                    buttonLabel = "Обзор...",
+                    placeholder = "Файл не выбран"),
+          selectInput(ns("sep"), "Разделитель:",
+                      choices = c("Автоматически" = "auto",
+                                  "Точка с запятой (;)" = ";",
+                                  "Запятая (,)" = ",",
+                                  "Табуляция (\t)" = "\t",
+                                  "Пайп (|)" = "|"),
+                      selected = "auto",
+                      selectize = FALSE),
+          textAreaInput(ns("data_description"), "Описание данных",
+                        value = "", rows = 3, resize = "vertical",
+                        placeholder = "Необязательно: кратко опишите набор данных")
+        ),
+        conditionalPanel(
+          condition = sprintf("input['%s'] == 'builtin'", ns("data_source")),
+          selectInput(ns("builtin_dataset"), "Набор данных",
+                      choices = builtin_dataset_choices(),
+                      selectize = FALSE),
+          uiOutput(ns("builtin_info"))
+        ),
         checkboxInput(ns("has_factor"), "Определить факторы автоматически", value = TRUE),
         br(),
         actionButton(ns("load"), "Загрузить данные",
@@ -43,6 +60,7 @@ loadDataUI <- function(id) {
 
 loadDataServer <- function(id, session_data) {
   moduleServer(id, function(input, output, session) {
+    ns <- session$ns
     
     # Функция для чтения данных с диска (для отображения)
     # Подписываемся и на версию данных: файл original_data.fst перезаписывается
@@ -57,18 +75,63 @@ loadDataServer <- function(id, session_data) {
       ignoreNULL = FALSE
     )
     
+    # Описание встроенного набора: показываем в поле, недоступном для правки
+    output$builtin_info <- renderUI({
+      meta <- builtin_datasets[[input$builtin_dataset]]
+      if (is.null(meta)) return(NULL)
+      tagList(
+        tags$label(`for` = ns("builtin_description_text"), "Описание данных"),
+        tags$textarea(
+          id = ns("builtin_description_text"),
+          class = "form-control",
+          rows = 4,
+          readonly = "readonly",
+          style = "background-color: #f1f3f5; cursor: default; resize: none;",
+          meta$description
+        )
+      )
+    })
+
+    # Описание своего набора можно менять и после загрузки — сохраняем по вводу
+    observeEvent(input$data_description, {
+      if (!identical(input$data_source, "file")) return()
+      desc <- trimws(input$data_description %||% "")
+      session_data$data_description <- if (nzchar(desc)) desc else NULL
+    }, ignoreInit = TRUE)
+
+    # Восстановленное из БД описание подставляем, если поле ещё пустое
+    observe({
+      desc <- session_data$data_description
+      if (is.null(desc) || !nzchar(desc)) return()
+      if (identical(input$data_source, "builtin")) return()
+      if (nzchar(trimws(input$data_description %||% ""))) return()
+      updateTextAreaInput(session, "data_description", value = desc)
+    })
+
     observeEvent(input$load, {
-      req(input$file)
+      use_builtin <- identical(input$data_source, "builtin")
+      user_id <- req(session_data$user_id)
+      if (!use_builtin) req(input$file)
+
       tryCatch({
-        sep <- if (input$sep == "auto") NULL else input$sep
-        res <- load_csv(filepath = input$file$datapath,
-                        sep = sep,
-                        stringsAsFactors = input$has_factor)
+        if (use_builtin) {
+          meta <- builtin_datasets[[input$builtin_dataset]]
+          res <- load_builtin_dataset(input$builtin_dataset,
+                                      stringsAsFactors = isTRUE(input$has_factor))
+          data_name <- res$name
+          # Описание встроенного набора задано заранее и не редактируется
+          data_description <- meta$description
+        } else {
+          sep <- if (input$sep == "auto") NULL else input$sep
+          res <- load_csv(filepath = input$file$datapath,
+                          sep = sep,
+                          stringsAsFactors = isTRUE(input$has_factor))
+          data_name <- input$file$name
+          data_description <- trimws(input$data_description %||% "")
+        }
         df <- res$data
         
         # Сохраняем датафрейм на диск
-        user_id <- session_data$user_id
-        req(user_id)
         fst_path <- save_data_frame(df, user_id, "original_data")
 
         # Новый CSV перезаписывает original_data.fst (путь не меняется),
@@ -81,7 +144,9 @@ loadDataServer <- function(id, session_data) {
         }
         session_data$preprocess_path <- NULL
         session_data$original_data_path <- fst_path
-        session_data$original_data_name <- input$file$name
+        session_data$original_data_name <- data_name
+        desc_value <- data_description %||% ""
+        session_data$data_description <- if (nzchar(desc_value)) desc_value else NULL
 
         # Модели обучены на предыдущем датасете и к новым данным неприменимы
         removed_models <- clear_trained_models(session_data)
@@ -99,7 +164,9 @@ loadDataServer <- function(id, session_data) {
                               "\t"="табуляция",
                               "|"="вертикальная черта",
                               res$sep)
-        msg <- if (input$sep == "auto") {
+        msg <- if (use_builtin) {
+          paste("Загружен встроенный набор:", data_name)
+        } else if (input$sep == "auto") {
           paste("Данные загружены. Разделитель:", sep_display)
         } else {
           paste("Данные загружены с разделителем:", sep_display)
@@ -130,6 +197,8 @@ loadDataServer <- function(id, session_data) {
         try(file.remove(session_data$preprocess_path), silent = TRUE)
       }
       session_data$preprocess_path <- NULL
+      # Данные удалены — описание к ним больше не относится
+      session_data$data_description <- NULL
       # Модели обучены на удалённом датасете — очищаем
       removed_models <- clear_trained_models(session_data)
       bump_data_version(session_data)

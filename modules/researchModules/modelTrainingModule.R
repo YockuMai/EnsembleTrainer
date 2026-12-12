@@ -691,16 +691,49 @@ modelTrainingServer <- function(id, session_data) {
     })
     
     # ---- Сохранение текущего эксперимента ----
+    # Перед сохранением спрашиваем название и описание в модальном окне
     observeEvent(input$save_exp_btn, {
+      req(session_data$user_id)
+
+      default_name <- paste0("Эксперимент ", format(Sys.time(), "%d.%m.%Y %H:%M"))
+      current_desc <- session_data$data_description %||% ""
+
+      showModal(modalDialog(
+        title = tagList(icon("save"), "Сохранение эксперимента"),
+        easyClose = FALSE,
+        size = "m",
+        textInput(ns("exp_name_input"), "Название эксперимента",
+                  value = default_name,
+                  placeholder = "Например: Случайный лес, 100 деревьев"),
+        textAreaInput(ns("exp_desc_input"), "Описание эксперимента",
+                      value = current_desc, rows = 4, resize = "vertical",
+                      placeholder = "Что проверяли: данные, модели, параметры и результат"),
+        footer = tagList(
+          modalButton("Отмена"),
+          actionButton(ns("save_exp_confirm"), "Сохранить",
+                       class = "btn-primary", icon = icon("check"))
+        )
+      ))
+    })
+
+    # ---- Подтверждение сохранения из модального окна ----
+    observeEvent(input$save_exp_confirm, {
       user_id <- session_data$user_id
       req(user_id)
-      
-      # Формируем имя эксперимента
-      exp_name <- paste0("Эксперимент ", format(Sys.time(), "%d.%m.%Y %H:%M"))
-      
+
+      exp_name <- trimws(input$exp_name_input %||% "")
+      if (!nzchar(exp_name)) {
+        showNotification("Введите название эксперимента", type = "warning")
+        return()
+      }
+
+      exp_desc <- trimws(input$exp_desc_input %||% "")
+
       # Сохраняем эксперимент
-      res <- save_experiment(user_id, exp_name, session_data)
+      res <- save_experiment(user_id, exp_name, session_data,
+                             description = if (nzchar(exp_desc)) exp_desc else NULL)
       if (res$success) {
+        removeModal()
         # Обновляем список экспериментов в истории
         experiments_refresh(experiments_refresh() + 1)
         showNotification("Эксперимент сохранён", type = "message")
