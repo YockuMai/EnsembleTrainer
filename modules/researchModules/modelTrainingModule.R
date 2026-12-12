@@ -28,6 +28,9 @@ modelTrainingUI <- function(id) {
         ),
         div(
           style = "margin-top: 20px;",
+          # Индикатор прогресса рендерится отдельно от таблицы результатов,
+          # чтобы ежесекундное обновление статусов не перерисовывало таблицу
+          uiOutput(ns("training_status_ui")),
           uiOutput(ns("results_output"))
         )
       )
@@ -37,54 +40,131 @@ modelTrainingUI <- function(id) {
 
 # -----------------------------------------------------------------------------
 # Функция фонового обучения (выполняется в воркере)
+#
+# ВАЖНО: модели обучаются СТРОГО ПОСЛЕДОВАТЕЛЬНО, в одном и том же процессе,
+# без внутреннего кластера/параллелизма. Это гарантирует, что замеренное время
+# обучения каждой модели не зависит от количества выбранных моделей:
+# при запуске одной модели время такое же, как и при запуске пачки моделей
+# (нет конкуренции за CPU и дополнительных накладных расходов на воркеры).
 # -----------------------------------------------------------------------------
 bg_train <- function(train_path, test_path, target, params_list, user_id,
-                     ordered_models, n_workers, result_path, status_dir, data_filename) {
+                     ordered_models, result_path, status_dir, data_filename) {
   # Загружаем общие утилиты (определяет load_worker_environment в воркере)
   source("R/shared_utils.R")
-  
-  # Загружаем данные
+
+  # Данные читаются один раз и переиспользуются для всех моделей,
+  # поэтому накладные расходы одинаковы и для одной модели, и для пачки
   train_data <- readRDS(train_path)
   test_data <- readRDS(test_path)
-  
-  # Создаём внутренний кластер для параллельного обучения
-  inner_cl <- parallel::makeCluster(n_workers, type = "PSOCK")
-  
-  # Загружаем библиотеки во внутренних воркерах
-  parallel::clusterEvalQ(inner_cl, {
-    source("R/shared_utils.R")
-    load_worker_environment()
-  })
-  
-  # Экспортируем данные во внутренние воркеры
-      parallel::clusterExport(inner_cl,
-    c("train_path", "test_path", "target", "params_list", "user_id", "status_dir", "data_filename"),
-    envir = environment())
-  
-  # Параллельное обучение через clusterApplyLB
-  # Стекинг последним — начнётся когда освободится воркер
-  raw_results <- parallel::clusterApplyLB(inner_cl, ordered_models, function(model_id) {
-    train_data <- readRDS(train_path)
-    test_data <- readRDS(test_path)
-    params <- params_list$params[[model_id]]
-    
-    if (is.null(params)) {
-      return(list(model_id = model_id, success = FALSE, error = "Параметры не найдены"))
+
+  # Безопасная запись статуса модели в файл (не должна ломать обучение)
+  write_status <- function(model_id, status) {
+    tryCatch(
+      saveRDS(status, file.path(status_dir, paste0("status_", model_id, ".rds"))),
+      error = function(e) NULL
+    )
+  }
+
+  # Фиксированные seed'ы для каждой модели.
+  # Одинаковый seed делает обучение воспроизводимым: модель строит одни и те же
+  # бутстрэп-выборки независимо от того, запущена она одна или в пачке,
+  # поэтому и время её обучения сопоставимо между запусками.
+  model_seeds <- c(
+    rf = 20240101L, et = 20240102L, gbm = 20240103L, xgb = 20240104L,
+    ada = 20240105L, glm = 20240106L, knn = 20240107L, rpart = 20240108L,
+    nb = 20240109L, lda = 20240110L, stack = 20240111L
+  )
+
+  # ---------------------------------------------------------------------------
+  # Разогрев вычислительного окружения (вне замера времени).
+  # Первый вызов любой модели включает накладные расходы на ленивую загрузку
+  # пространств имён и JIT-компиляцию функций метрик/прогноза. Если их не
+  # выполнить заранее, они попадут в замер времени той модели, которая
+  # обучается первой, и время будет зависеть от порядка/состава пачки.
+  # Разогрев выполняется на маленькой подвыборке со всеми классами.
+  # ---------------------------------------------------------------------------
+  warm_up_sample <- function() {
+    y <- train_data[[target]]
+    lev <- levels(y)
+    if (is.null(lev) || length(lev) < 2) return(NULL)
+    per_class <- max(2L, ceiling(60 / length(lev)))
+    idx <- unlist(lapply(lev, function(cl) utils::head(which(y == cl), per_class)),
+                  use.names = FALSE)
+    if (length(idx) < 6L) return(NULL)
+    train_data[idx, , drop = FALSE]
+  }
+
+  warm_up_model <- function(model_id, params) {
+    if (is.null(params)) return(invisible(NULL))
+    sub <- warm_up_sample()
+    if (is.null(sub)) return(invisible(NULL))
+    tryCatch(
+      train_single_model(model_id, params, sub, sub, target),
+      error = function(e) NULL
+    )
+    invisible(NULL)
+  }
+
+  for (mid in ordered_models) {
+    if (mid == "stack") {
+      # Стекинг прогреваем целиком на мини-выборке: это разогревает и базовые
+      # модели, и мета-модель (nnet::multinom и т.п.)
+      sp <- params_list$params$stack
+      sub <- warm_up_sample()
+      if (!is.null(sp) && !is.null(sub)) {
+        tryCatch(
+          train_stacking(sp, sub, sub, target),
+          error = function(e) NULL
+        )
+      }
+    } else {
+      warm_up_model(mid, params_list$params[[mid]])
     }
-    
-    tryCatch({
+  }
+
+  # Чистим память после разогрева: иначе сборка мусора может попасть
+  # в замер времени и исказить его (особенно у первой обучаемой модели)
+  gc()
+
+  # Последовательное обучение моделей в порядке ordered_models
+  # (стекинг идёт последним — после всех базовых моделей)
+  raw_results <- vector("list", length(ordered_models))
+
+  for (i in seq_along(ordered_models)) {
+    model_id <- ordered_models[[i]]
+    params <- params_list$params[[model_id]]
+
+    if (is.null(params)) {
+      write_status(model_id, "error")
+      raw_results[[i]] <- list(model_id = model_id, success = FALSE,
+                               error = "Параметры не найдены")
+      next
+    }
+
+    raw_results[[i]] <- tryCatch({
+      # Фиксированный seed до начала замера: состав пачки не влияет на обучение
+      seed <- model_seeds[[model_id]]
+      if (is.null(seed)) seed <- 20240100L
+      set.seed(seed)
+
+      # Чистая куча перед замером — одинаковая для одной модели и для пачки
+      gc()
+
+      # Замеряем только само обучение модели:
+      # подготовка данных и разогрев не зависят от числа выбранных моделей
       start_time <- Sys.time()
-      
+
       if (model_id == "stack") {
         res <- train_stacking(params, train_data, test_data, target)
       } else {
         res <- train_single_model(model_id, params, train_data, test_data, target)
       }
-      
+
       train_time <- as.numeric(difftime(Sys.time(), start_time, units = "secs"))
-      
+
+      # Сохранение модели выполняется уже после замера времени
       model_path <- save_model(res$model, user_id, model_id)
-      
+
       result_list <- list(
         model_id = model_id,
         model_path = model_path,
@@ -95,50 +175,73 @@ bg_train <- function(train_path, test_path, target, params_list, user_id,
         train_time = train_time,
         success = TRUE
       )
-      
+
       # Записываем статус завершения сразу после обучения модели
-      status_file <- file.path(status_dir, paste0("status_", model_id, ".rds"))
-      saveRDS("done", status_file)
-      
+      write_status(model_id, "done")
+
       # Записываем результат модели сразу после обучения
       result_file <- file.path(status_dir, paste0("result_", model_id, ".rds"))
-      saveRDS(result_list, result_file)
-      
-      rm(train_data, test_data)
+      tryCatch(saveRDS(result_list, result_file), error = function(e) NULL)
+
+      # Освобождаем память между моделями (вне замера времени)
+      res$model <- NULL
       gc()
-      
+
       result_list
     }, error = function(e) {
-      # Записываем статус ошибки
-      status_file <- file.path(status_dir, paste0("status_", model_id, ".rds"))
-      tryCatch(saveRDS("error", status_file), error = function(e2) NULL)
-      
-      rm(train_data, test_data)
+      write_status(model_id, "error")
       gc()
       list(model_id = model_id, success = FALSE, error = e$message)
     })
-  })
-  
-  # Останавливаем внутренний кластер
-  parallel::stopCluster(inner_cl)
-  
+  }
+
   # Удаляем временные файлы данных
   unlink(train_path)
   unlink(test_path)
-  
+
   # Сохраняем результаты в файл-сигнал
   saveRDS(raw_results, result_path)
-  
+
   # Записываем статус завершения для каждой модели
   for (res in raw_results) {
     if (is.list(res) && !is.null(res$model_id)) {
-      status_file <- file.path(status_dir, paste0("status_", res$model_id, ".rds"))
-      status <- if (is.list(res) && !is.null(res$success) && res$success) "done" else "error"
-      saveRDS(status, status_file)
+      status <- if (!is.null(res$success) && isTRUE(res$success)) "done" else "error"
+      write_status(res$model_id, status)
     }
   }
-  
+
   "done"
+}
+
+# -----------------------------------------------------------------------------
+# Обёртка для фонового процесса (callr::r_bg).
+# Загружает библиотеки уже внутри процесса и запускает последовательное обучение,
+# поэтому главный процесс Shiny не блокируется при старте обучения.
+# -----------------------------------------------------------------------------
+training_worker_fun <- function(bg_fun, train_path, test_path, target, params_list,
+                                user_id, ordered_models, result_path, status_dir,
+                                data_filename) {
+  err <- tryCatch({
+    source("R/shared_utils.R")
+    load_worker_environment()
+    bg_fun(train_path, test_path, target, params_list, user_id,
+           ordered_models, result_path, status_dir, data_filename)
+    NULL
+  }, error = function(e) conditionMessage(e))
+
+  if (!is.null(err)) {
+    # Обучение упало целиком — оставляем файл-сигнал, чтобы UI не ждал вечно
+    try(
+      saveRDS(
+        list(list(model_id = NA_character_, success = FALSE,
+                  error = paste("Ошибка запуска обучения:", err))),
+        result_path
+      ),
+      silent = TRUE
+    )
+  }
+
+  invisible(NULL)
 }
 
 # -----------------------------------------------------------------------------
@@ -193,8 +296,8 @@ modelTrainingServer <- function(id, session_data) {
     training_state <- reactiveValues(
       running = FALSE,
       result_path = NULL,
-      cluster = NULL,
-      worker_pid = NULL,
+      process = NULL,      # фоновый процесс обучения (callr::r_bg)
+      log_path = NULL,     # лог фонового процесса обучения
       params_list = NULL,
       ordered_models = NULL,
       user_id = NULL,
@@ -219,17 +322,13 @@ modelTrainingServer <- function(id, session_data) {
     
     # ---- Обработчик отмены обучения ----
     observeEvent(input$cancel_btn, {
-      # Принудительно убиваем все Rscript-процессы (PSOCK воркеры)
-      tryCatch({
-        system("taskkill /F /IM Rscript.exe", intern = FALSE,
-               show.output.on.console = FALSE)
-      }, error = function(e) NULL, warning = function(w) NULL)
-      
-      # Останавливаем кластер (на всякий случай)
-      if (!is.null(training_state$cluster)) {
-        try(parallel::stopCluster(training_state$cluster), silent = TRUE)
-        training_state$cluster <- NULL
+      # Принудительно завершаем фоновый процесс обучения
+      if (!is.null(training_state$process)) {
+        tryCatch(training_state$process$kill(), error = function(e) NULL)
+        training_state$process <- NULL
       }
+      
+      # Процесс уже убит, частично сохранённые модели удаляются ниже
       
       # Удаляем модели, которые успели сохраниться на диск
       if (!is.null(training_state$user_id) && !is.null(training_state$before_models)) {
@@ -255,7 +354,7 @@ modelTrainingServer <- function(id, session_data) {
       training_state$params_list <- NULL
       training_state$ordered_models <- NULL
       training_state$user_id <- NULL
-      training_state$worker_pid <- NULL
+      training_state$log_path <- NULL
       training_state$before_models <- NULL
       training_state$status_dir <- NULL
       training_state$model_statuses <- list()
@@ -288,16 +387,43 @@ modelTrainingServer <- function(id, session_data) {
       }
       
       res_path <- training_state$result_path
+
+      # Процесс обучения завершился, а файла результата нет — значит обучение
+      # упало (например, закончилась память): сбрасываем индикатор и сообщаем
+      proc <- training_state$process
+      if (!is.null(proc) && !isTRUE(proc$is_alive()) && !file.exists(res_path)) {
+        log_tail <- tryCatch({
+          lp <- training_state$log_path
+          if (!is.null(lp) && file.exists(lp)) {
+            ln <- readLines(lp, warn = FALSE)
+            ln <- ln[nzchar(trimws(ln))]
+            paste(utils::tail(ln, 3), collapse = " | ")
+          } else ""
+        }, error = function(e) "")
+
+        training_state$process <- NULL
+        training_state$running <- FALSE
+        training_state$result_path <- NULL
+        training_state$model_statuses <- list()
+
+        showNotification(
+          if (nzchar(log_tail)) paste("Обучение прервано:", log_tail)
+          else "Обучение прервано: фоновый процесс завершился с ошибкой",
+          type = "error", duration = 10
+        )
+        gc()
+        return()
+      }
       
       if (file.exists(res_path)) {
         # Воркер завершил работу — читаем результат
         raw_results <- readRDS(res_path)
         unlink(res_path)
         
-        # Останавливаем кластер
-        if (!is.null(training_state$cluster)) {
-          parallel::stopCluster(training_state$cluster)
-          training_state$cluster <- NULL
+        # Завершаем фоновый процесс, если он ещё жив
+        if (!is.null(training_state$process)) {
+          tryCatch(training_state$process$kill(), error = function(e) NULL)
+          training_state$process <- NULL
         }
         
         # Сохраняем параметры до очистки
@@ -445,6 +571,13 @@ modelTrainingServer <- function(id, session_data) {
     
     # ---- Обработчик кнопки "Обучить" ----
     observeEvent(input$train_btn, {
+      # Защита от повторного запуска, пока идёт текущее обучение
+      if (isTRUE(training_state$running)) {
+        showNotification("Обучение уже идёт — дождитесь завершения или отмените его",
+                         type = "warning")
+        return()
+      }
+
       user_id <- session_data$user_id
       req(user_id)
       
@@ -471,7 +604,7 @@ modelTrainingServer <- function(id, session_data) {
       # Получаем имя файла данных для отображения
       data_filename <- session_data$original_data_name %||% "N/A"
       
-      # ---- Запуск фонового обучения через parallel ----
+      # ---- Запуск фонового обучения (отдельный процесс) ----
       # Сохраняем данные во временные файлы
       train_path <- tempfile(fileext = ".rds")
       test_path <- tempfile(fileext = ".rds")
@@ -516,40 +649,30 @@ modelTrainingServer <- function(id, session_data) {
       training_state$data_filename <- data_filename
       
       showNotification(
-        paste("Запущено обучение", length(ordered_models), "моделей в фоне..."),
+        paste("Запущено последовательное обучение", length(ordered_models), "моделей в фоне..."),
         type = "message", duration = NULL
       )
       
-      # Создаём кластер с 1 воркером для фонового выполнения
-      cl <- parallel::makeCluster(1, type = "PSOCK")
-      training_state$cluster <- cl
-      # Сохраняем PID воркера для принудительного завершения
-      training_state$worker_pid <- cl[[1]]$process
-      
-      # Загружаем библиотеки и исходники в воркере
-      parallel::clusterEvalQ(cl, {
-        source("R/shared_utils.R")
-        load_worker_environment()
-      })
-      
-      # Экспортируем данные в воркер
-      parallel::clusterExport(cl, c("train_path", "test_path", "target", "params_list", "user_id",
-                                    "ordered_models", "result_path", "status_dir", "data_filename"),
-                              envir = environment())
-      
-      # Определяем количество ядер для параллельного обучения ВНУТРИ воркера
-      n_cores <- parallel::detectCores()
-      n_workers <- min(n_cores - 1, length(ordered_models))
-      if (n_workers < 1) n_workers <- 1
-      
-      # Экспортируем количество воркеров
-      parallel::clusterExport(cl, "n_workers", envir = environment())
-      
-      # Отправляем задачу воркеру (неблокирующий вызов через sendCall)
-      parallel:::sendCall(cl[[1]], bg_train, list(
-        train_path, test_path, target, params_list, user_id,
-        ordered_models, n_workers, result_path, status_dir, data_filename
-      ))
+      # ---- Запуск обучения в отдельном процессе (не блокирует UI) ----
+      # Раньше воркер создавался через parallel::makeCluster() прямо в главном
+      # процессе: создание кластера и загрузка библиотек (~5 секунд) замораживали
+      # интерфейс при каждом запуске обучения. callr::r_bg стартует процесс сразу,
+      # а подготовка окружения и обучение идут уже внутри него.
+      log_path <- file.path(status_dir, "worker_log.txt")
+      err_log_path <- file.path(status_dir, "worker_err.txt")
+
+      # Обучение выполняется строго последовательно в одном фоновом процессе,
+      # поэтому время обучения модели не зависит от количества выбранных моделей
+      training_state$log_path <- log_path
+      training_state$process <- callr::r_bg(
+        training_worker_fun,
+        args = list(bg_train, train_path, test_path, target, params_list, user_id,
+                    ordered_models, result_path, status_dir, data_filename),
+        wd = getwd(),
+        supervise = TRUE,
+        stdout = log_path,
+        stderr = err_log_path
+      )
     })
     
     # ---- Сохранение текущего эксперимента ----
@@ -601,183 +724,207 @@ modelTrainingServer <- function(id, session_data) {
       showNotification(paste("Модель и результат удалены"), type = "message")
     })
     
-    # ---- Отображение результатов ----
-    output$results_output <- renderUI({
+    # ---- Индикатор прогресса обучения ----
+    # Отдельный output: статусы моделей обновляются раз в секунду, и раньше
+    # это перерисовывало всю таблицу результатов и все карточки моделей
+    # (из-за этого интерфейс подвисал при запуске и во время обучения)
+    output$training_status_ui <- renderUI({
+      if (!training_state$running) return(NULL)
+
+      statuses <- training_state$model_statuses
+      ordered_models <- training_state$ordered_models
+      if (is.null(ordered_models)) return(NULL)
+
+      # Список моделей, которые ещё обучаются (не завершены и не с ошибкой)
+      training_models <- ordered_models[sapply(ordered_models, function(mid) {
+        st <- statuses[[mid]] %||% "pending"
+        st %in% c("pending", "running")
+      })]
+
+      model_labels <- sapply(training_models, function(mid) {
+        ifelse(is.na(model_names[mid]), mid, model_names[mid])
+      })
+
+      models_text <- if (length(model_labels) > 0) {
+        paste(model_labels, collapse = ", ")
+      } else {
+        "Завершение..."
+      }
+
+      div(
+        class = "card-modern",
+        style = "margin-bottom: 16px; text-align: center;",
+        div(
+          icon("spinner", class = "fa-spin"),
+          style = "font-size: 32px; color: #2196F3; margin-bottom: 10px;"
+        ),
+        h4("Обучение моделей..."),
+        p("Идёт обучение в фоне: модели обучаются последовательно, одна за другой. Результаты появятся после завершения всех моделей.",
+          style = "color: var(--text-secondary);"),
+        div(
+          style = "margin-top: 8px; font-weight: 500; color: #1976D2;",
+          icon("cogs"),
+          tags$span("Обучаются: "),
+          tags$span(models_text)
+        )
+      )
+    })
+
+    # ---- Таблица результатов ----
+    # Собственный output: перерисовывается только при изменении результатов,
+    # поэтому сортировка и страница таблицы не сбрасываются
+    output$results_table <- DT::renderDT({
       res <- session_data$training_results
-      
-      # Анимация обучения (показывается перед таблицей, пока идёт обучение)
-      spinner_block <- NULL
-      if (training_state$running) {
-        # Список моделей, которые ещё обучаются (не завершены и не с ошибкой)
-        statuses <- training_state$model_statuses
-        ordered_models <- training_state$ordered_models
-        training_models <- ordered_models[sapply(ordered_models, function(mid) {
-          st <- statuses[[mid]] %||% "pending"
-          st %in% c("pending", "running")
-        })]
-        
-        model_labels <- sapply(training_models, function(mid) {
-          ifelse(is.na(model_names[mid]), mid, model_names[mid])
-        })
-        
-        models_text <- if (length(model_labels) > 0) {
-          paste(model_labels, collapse = ", ")
-        } else {
-          "Завершение..."
-        }
-        
-        spinner_block <- div(
-          class = "card-modern",
-          style = "margin-bottom: 16px; text-align: center;",
-          div(
-            icon("spinner", class = "fa-spin"),
-            style = "font-size: 32px; color: #2196F3; margin-bottom: 10px;"
-          ),
-          h4("Обучение моделей..."),
-          p("Идёт обучение в фоне. Результаты появятся после завершения всех моделей.",
-            style = "color: var(--text-secondary);"),
-          div(
-            style = "margin-top: 8px; font-weight: 500; color: #1976D2;",
-            icon("cogs"),
-            tags$span("Обучаются: "),
-            tags$span(models_text)
+      if (is.null(res) || nrow(res) == 0) return(NULL)
+
+      # Таблица результатов (без params и служебных колонок)
+      display_res <- res
+      display_res$model_id <- NULL
+      display_res$Params <- NULL
+      display_res$TargetVar <- NULL
+      display_res$TrainRatio <- NULL
+
+      # Переименовываем TrainTime в русское название для отображения
+      display_res$`Время_обучения_сек` <- display_res$TrainTime
+      display_res$TrainTime <- NULL
+
+      delete_buttons <- lapply(seq_len(nrow(res)), function(i) {
+        mid <- res$model_id[i]
+        as.character(
+          actionButton(
+            inputId = ns(paste0("del_", mid)),
+            label = NULL,
+            icon = icon("trash"),
+            class = "btn-danger btn-xs",
+            onclick = sprintf("Shiny.setInputValue('%s', '%s', {priority: 'event'});",
+                              ns("delete_model_btn"), mid)
           )
         )
-      }
-      
-      # Если результатов нет и обучение не идёт — ничего не показываем
-      if (is.null(res) && !training_state$running) {
-        return(NULL)
-      }
-      
-      # Отображение результатов по моделям
+      })
+      display_res$Удалить <- unlist(delete_buttons)
+
+      DT::datatable(display_res,
+                    options = list(pageLength = 10, scrollX = TRUE, ordering = TRUE,
+                                   columnDefs = list(list(orderable = FALSE, targets = ncol(display_res) - 1))),
+                    rownames = FALSE, escape = FALSE) %>%
+        DT::formatRound(columns = c("Accuracy", "Precision", "Recall", "F1", "ROC_AUC",
+                                    "PR_AUC", "LogLoss", "Kappa", "Время_обучения_сек"),
+                        digits = 2)
+    })
+
+    # ---- Карточки моделей (результаты по каждой модели) ----
+    output$results_output <- renderUI({
+      res <- session_data$training_results
+      if (is.null(res) || nrow(res) == 0) return(NULL)
+
       model_cards <- list()
-      if (!is.null(res) && nrow(res) > 0) {
-        for (i in seq_len(nrow(res))) {
-          mid <- res$model_id[i]
-          model_label <- ifelse(is.na(model_names[mid]), res$Model[i], model_names[mid])
-          meta <- session_data$trained_models[[mid]]
-          
-          # Информация о модели из таблицы
-          metrics_list <- list(
-            "Модель" = model_label,
-            "Accuracy" = res$Accuracy[i],
-            "Precision" = res$Precision[i],
-            "Recall" = res$Recall[i],
-            "F1" = res$F1[i],
-            "ROC_AUC" = res$ROC_AUC[i],
-            "PR_AUC" = res$PR_AUC[i],
-            "LogLoss" = res$LogLoss[i],
-            "Kappa" = res$Kappa[i],
-            "Время обучения (сек)" = res$TrainTime[i]
-          )
-          
-          # Параметры модели с информацией о задаче (берём из сохранённых данные)
-          target_var <- res$TargetVar[i]
-          train_ratio <- res$TrainRatio[i]
-          params_text <- paste0(
-            "Целевая переменная: ", target_var, "\n",
-            "Доля обучающей выборки: ", train_ratio, "\n\n",
-            res$Params[i]
-          )
-          
-          # Матрица ошибок
-          cm <- if (!is.null(meta)) meta$confusion else NULL
-          
-          model_cards[[mid]] <- div(
-            class = "card-modern",
-            style = "margin-top: 20px;",
-            tags$details(
-              style = "padding: 0;",
-              tags$summary(
-                style = "font-weight: 500; cursor: pointer; padding: 10px; background: #f9f9f9; border-radius: 4px;",
-                icon("chart-bar"),
-                model_label
-              ),
+      for (i in seq_len(nrow(res))) {
+        mid <- res$model_id[i]
+        model_label <- ifelse(is.na(model_names[mid]), res$Model[i], model_names[mid])
+        meta <- session_data$trained_models[[mid]]
+
+        # Информация о модели из таблицы
+        metrics_list <- list(
+          "Модель" = model_label,
+          "Accuracy" = res$Accuracy[i],
+          "Precision" = res$Precision[i],
+          "Recall" = res$Recall[i],
+          "F1" = res$F1[i],
+          "ROC_AUC" = res$ROC_AUC[i],
+          "PR_AUC" = res$PR_AUC[i],
+          "LogLoss" = res$LogLoss[i],
+          "Kappa" = res$Kappa[i],
+          "Время обучения (сек)" = res$TrainTime[i]
+        )
+
+        # Параметры модели с информацией о задаче (берём из сохранённых данных)
+        target_var <- res$TargetVar[i]
+        train_ratio <- res$TrainRatio[i]
+        params_text <- paste0(
+          "Целевая переменная: ", target_var, "\n",
+          "Доля обучающей выборки: ", train_ratio, "\n\n",
+          res$Params[i]
+        )
+
+        # Матрица ошибок
+        cm <- if (!is.null(meta)) meta$confusion else NULL
+
+        # Интерпретация результатов обучения (по сохранённым метрикам модели)
+        model_metrics <- if (!is.null(meta)) meta$metrics else NULL
+        interpretation <- interpret_model_results(model_metrics, cm)
+
+        model_cards[[mid]] <- div(
+          class = "card-modern",
+          style = "margin-top: 20px;",
+          tags$details(
+            style = "padding: 0;",
+            tags$summary(
+              style = "font-weight: 500; cursor: pointer; padding: 10px; background: #f9f9f9; border-radius: 4px;",
+              icon("chart-bar"),
+              model_label
+            ),
+            div(
+              style = "padding: 10px; margin-top: 10px;",
+
               div(
-                style = "padding: 10px; margin-top: 10px;",
+                style = "display: flex; gap: 20px; flex-wrap: wrap;",
                 div(
-                  style = "display: flex; gap: 20px; flex-wrap: wrap;",
-                  div(
-                    style = "flex: 1; min-width: 300px;",
-                    h5("Метрики"),
-                    tags$ul(
-                      style = "list-style: none; padding: 0;",
-                      lapply(names(metrics_list), function(metric_name) {
-                        tags$li(
-                          style = "padding: 4px 0; border-bottom: 1px solid #eee;",
-                          tags$strong(paste0(metric_name, ": ")),
-                          tags$span(metrics_list[[metric_name]])
-                        )
-                      })
-                    )
-                  ),
-                  div(
-                    style = "flex: 2; min-width: 300px;",
-                    h5("Параметры"),
-                    tags$pre(
-                      style = "background: #f5f5f5; padding: 10px; border-radius: 4px; overflow-x: auto;",
-                      params_text
-                    )
+                  style = "flex: 1; min-width: 300px;",
+                  h5("Метрики"),
+                  tags$ul(
+                    style = "list-style: none; padding: 0;",
+                    lapply(names(metrics_list), function(metric_name) {
+                      tags$li(
+                        style = "padding: 4px 0; border-bottom: 1px solid #eee;",
+                        tags$strong(paste0(metric_name, ": ")),
+                        tags$span(metrics_list[[metric_name]])
+                      )
+                    })
                   )
                 ),
-                if (!is.null(cm)) div(
-                  style = "margin-top: 16px;",
-                  h5(icon("table"), "Матрица ошибок"),
-                  DT::renderDT({
-                    DT::datatable(as.data.frame.matrix(cm),
-                                  options = list(pageLength = 10, scrollX = TRUE, ordering = FALSE),
-                                  rownames = TRUE)
-                  })
+                div(
+                  style = "flex: 2; min-width: 300px;",
+                  h5("Параметры"),
+                  tags$pre(
+                    style = "background: #f5f5f5; padding: 10px; border-radius: 4px; overflow-x: auto;",
+                    params_text
+                  )
+                )
+              ),
+              if (!is.null(cm)) div(
+                style = "margin-top: 16px;",
+                h5(icon("table"), "Матрица ошибок"),
+                confusion_matrix_table(cm)
+              ),
+              div(
+                class = "model-interpretation",
+                style = "margin-top: 16px;",
+                h5(icon("lightbulb"), "Интерпретация результатов"),
+                div(class = paste("interpretation-grade", interpretation$grade_class),
+                    interpretation$grade_label),
+                p(class = "interpretation-summary", interpretation$summary),
+                if (length(interpretation$details) > 0) tagList(
+                  div(class = "interpretation-subtitle", "Что показывают метрики"),
+                  tags$ul(class = "interpretation-details",
+                    lapply(interpretation$details, function(txt) tags$li(txt)))
+                ),
+                if (length(interpretation$recommendations) > 0) tagList(
+                  div(class = "interpretation-subtitle", "Рекомендации"),
+                  tags$ul(class = "interpretation-recommendations",
+                    lapply(interpretation$recommendations, function(txt) tags$li(txt)))
                 )
               )
             )
           )
-        }
+        )
       }
-      
-      # Таблица результатов (без params и служебных колонок)
-      display_res <- NULL
-      if (!is.null(res)) {
-        display_res <- res
-        display_res$model_id <- NULL
-        display_res$Params <- NULL
-        display_res$TargetVar <- NULL
-        display_res$TrainRatio <- NULL
-        
-        # Переименовываем TrainTime в русское название для отображения
-        display_res$`Время_обучения_сек` <- display_res$TrainTime
-        display_res$TrainTime <- NULL
-        
-        delete_buttons <- lapply(seq_len(nrow(res)), function(i) {
-          mid <- res$model_id[i]
-          as.character(
-            actionButton(
-              inputId = ns(paste0("del_", mid)),
-              label = NULL,
-              icon = icon("trash"),
-              class = "btn-danger btn-xs",
-              onclick = sprintf("Shiny.setInputValue('%s', '%s', {priority: 'event'});",
-                                ns("delete_model_btn"), mid)
-            )
-          )
-        })
-        display_res$Удалить <- unlist(delete_buttons)
-      }
-      
+
       tagList(
-        spinner_block,
-        if (!is.null(res)) h4("Результаты обучения моделей"),
-        if (!is.null(res)) DT::renderDT({
-          DT::datatable(display_res,
-                        options = list(pageLength = 10, scrollX = TRUE, ordering = TRUE,
-                                       columnDefs = list(list(orderable = FALSE, targets = ncol(display_res) - 1))),
-                        rownames = FALSE, escape = FALSE) %>%
-            formatRound(columns = c("Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "PR_AUC", "LogLoss", "Kappa", "Время_обучения_сек"), digits = 2)
-        }),
+        h4("Результаты обучения моделей"),
+        DT::dataTableOutput(ns("results_table")),
         if (length(model_cards) > 0) model_cards
       )
     })
-    
+
   })
 }

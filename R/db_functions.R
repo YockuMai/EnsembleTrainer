@@ -90,6 +90,8 @@ save_experiment <- function(user_id, name, session_data, base_path = "experiment
   # Сериализуем сессионные данные (без user_id)
   data_to_save <- reactiveValuesToList(session_data)
   data_to_save$user_id <- NULL
+  # Прогресс обучения не относится к эксперименту
+  data_to_save$lesson_progress <- NULL
   
   # Копируем FST-файлы данных в директорию эксперимента (быстро, без загрузки в память)
   for (key in c("original_data_path", "preprocess_path")) {
@@ -255,7 +257,8 @@ save_user_data <- function(user_id, session_data, base_path = "session_data") {
   
   # Список ключей, которые мы сохраняем как файлы (пути или RDS)
   managed_keys <- c("original_data_path", "original_data_name", "preprocess_path", 
-                    "model_params", "training_results", "trained_models")
+                    "model_params", "training_results", "trained_models",
+                    "lesson_progress")
   
   # Удаляем старые записи для этих ключей (чтобы очистить удалённые)
   for (key in managed_keys) {
@@ -280,7 +283,7 @@ save_user_data <- function(user_id, session_data, base_path = "session_data") {
           params = list(user_id, key, value, file_size)
         )
       }
-    } else if (key %in% c("original_data_name", "model_params", "training_results", "trained_models")) {
+    } else if (key %in% c("original_data_name", "model_params", "training_results", "trained_models", "lesson_progress")) {
       rds_path <- file.path(user_dir, paste0(key, ".rds"))
       saveRDS(value, rds_path)
       file_size <- file.info(rds_path)$size
@@ -318,7 +321,7 @@ load_user_data <- function(user_id, base_path = "session_data") {
     if (key %in% c("original_data_path", "preprocess_path")) {
       # Это пути к FST файлам – сохраняем как строку
       session_data[[key]] <- path
-    } else if (key %in% c("model_params", "training_results", "trained_models")) {
+    } else if (key %in% c("model_params", "training_results", "trained_models", "lesson_progress")) {
       # Это RDS файлы с метаданными
       session_data[[key]] <- readRDS(path)
     } else {

@@ -77,7 +77,7 @@ modes_page <- function() {
 
 # ---- Страница обучения ----
 learning_page <- function() {
-  app_page(learnUI())
+  app_page(learnUI("learn"))
 }
 
 # ---- Страница экспериментов ----

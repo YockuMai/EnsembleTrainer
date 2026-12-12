@@ -3,6 +3,8 @@ source("R/utils.R")
 source("R/shared_utils.R")
 source("R/model_trainers.R")
 source("R/stacking_utils.R")
+source("R/model_interpretation.R")
+source("R/lessons_data.R")
 
 source("modules/authModule.R")
 source("modules/appModule.R")
@@ -151,6 +153,7 @@ create_server <- function() {
     modelTrainingServer("model_training", app_state$session_data)
     predictionServer("prediction", app_state$session_data)
     experimentHistoryServer("history", app_state$session_data)
+    learnServer("learn", app_state$session_data)
     
     # ---- Обработчики навигации ----
     # Иконка "Ensemble Trainer" возвращает на страницу выбора режима

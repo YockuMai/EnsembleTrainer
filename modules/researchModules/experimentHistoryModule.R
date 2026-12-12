@@ -90,6 +90,10 @@ experimentHistoryServer <- function(id, session_data) {
         return()
       }
       
+      # Прогресс обучения не относится к эксперименту — сохраняем его,
+      # чтобы загрузка эксперимента не сбрасывала пройденные уроки
+      lesson_progress <- isolate(session_data$lesson_progress)
+
       # Перезаписываем текущие сессионные данные
       # Очищаем все существующие ключи
       existing_keys <- names(reactiveValuesToList(session_data))
@@ -102,6 +106,9 @@ experimentHistoryServer <- function(id, session_data) {
         session_data[[key]] <- exp_data[[key]]
       }
       session_data$user_id <- user_id
+
+      # Возвращаем прогресс обучения (загрузка эксперимента его не меняет)
+      session_data$lesson_progress <- lesson_progress
       
       # Сохраняем в БД
       save_user_data(user_id, session_data)
