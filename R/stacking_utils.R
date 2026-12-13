@@ -137,7 +137,10 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
     
     "glm" = {
       if (is_binary) {
-        mod <- glm(Class ~ ., data = meta_train, family = binomial(link = "logit"))
+        mod <- glm(
+          Class ~ ., data = meta_train, family = binomial(link = "logit"),
+          control = stats::glm.control(maxit = meta_params$maxit %||% 100)
+        )
         probs_positive <- predict(mod, newdata = meta_test, type = "response")
         probs <- matrix(c(1 - probs_positive, probs_positive), nrow = 1)
       } else {
@@ -246,10 +249,19 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
     },
     
     "nb" = {
-      mod <- e1071::naiveBayes(Class ~ ., data = meta_train, usekernel = FALSE, fL = meta_params$fL %||% 0)
-      probs <- predict(mod, newdata = meta_test, type = "raw")
-      if (!is.matrix(probs)) probs <- as.matrix(probs)
-      colnames(probs) <- y_train_levels
+      if (isTRUE(meta_params$usekernel %||% FALSE)) {
+        mod <- klaR::NaiveBayes(
+          Class ~ ., data = meta_train,
+          usekernel = TRUE, fL = meta_params$fL %||% 0,
+          adjust = meta_params$adjust %||% 1
+        )
+      } else {
+        mod <- e1071::naiveBayes(
+          Class ~ ., data = meta_train,
+          laplace = meta_params$fL %||% 0
+        )
+      }
+      probs <- predict_nb_probabilities(mod, meta_test, y_train_levels)
       list(model = mod, probs = probs)
     },
     
@@ -279,9 +291,13 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
     "rpart" = {
       mod <- rpart::rpart(
         Class ~ ., data = meta_train,
-        cp = meta_params$cp %||% 0.01,
-        minsplit = meta_params$minsplit %||% 20,
-        maxdepth = meta_params$maxdepth %||% 30
+        parms = list(split = meta_params$split %||% "gini"),
+        control = rpart::rpart.control(
+          cp = meta_params$cp %||% 0.01,
+          minsplit = meta_params$minsplit %||% 20,
+          minbucket = meta_params$minbucket %||% 7,
+          maxdepth = meta_params$maxdepth %||% 30
+        )
       )
       probs <- predict(mod, newdata = meta_test, type = "prob")
       colnames(probs) <- y_train_levels
@@ -297,7 +313,8 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
         train = train_kknn,
         test = test_kknn,
         k = meta_params$k %||% 5,
-        kernel = meta_params$kernel %||% "optimal"
+        kernel = meta_params$kernel %||% "optimal",
+        distance = as.numeric(meta_params$distance %||% 2)
       )
       probs <- mod$prob
       colnames(probs) <- y_train_levels
@@ -305,6 +322,7 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
       mod$train_data <- train_kknn
       mod$k_value <- meta_params$k %||% 5
       mod$kernel_value <- meta_params$kernel %||% "optimal"
+      mod$distance_value <- as.numeric(meta_params$distance %||% 2)
       list(model = mod, probs = probs)
     },
     
@@ -342,7 +360,13 @@ train_stacking <- function(params, train_data, test_data, target) {
   
   # Расчёт метрик
   y_test <- test_data[[target]]
-  metrics <- calc_metrics(result$probs, y_test)
+  threshold <- if (meta_model_id %in% c("glm", "nb") &&
+                   is_binary_classification(y_test)) {
+    meta_params$threshold %||% 0.5
+  } else {
+    NULL
+  }
+  metrics <- calc_metrics(result$probs, y_test, threshold = threshold)
   
   # Сохраняем обученные базовые модели, только те что реально участвовали в обучении
   meta_feature_cols <- setdiff(colnames(meta$train), target)

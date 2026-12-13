@@ -537,14 +537,15 @@ preprocessServer <- function(id, session_data) {
             req(current_data())
             x <- current_data()[[col_name]]
             mult <- iqr_mult()
+            plot_data <- boxplot(x, plot = FALSE, range = mult)
             q1 <- quantile(x, 0.25, na.rm = TRUE)
             q3 <- quantile(x, 0.75, na.rm = TRUE)
             spread <- q3 - q1
             lower <- q1 - mult * spread
             upper <- q3 + mult * spread
             par(mar = c(3, 2, 1, 1), col.axis = "#5A6B85", fg = "#CBD8E6")
-            boxplot(x, horizontal = TRUE, main = "", col = "#E8F3FE",
-                    border = "#2196F3", las = 1, cex.axis = 0.85, frame = FALSE)
+            bxp(plot_data, horizontal = TRUE, main = "", col = "#E8F3FE",
+                border = "#2196F3", las = 1, cex.axis = 0.85, frame = FALSE)
             abline(v = lower, lty = 2, col = "#DC2626")
             abline(v = upper, lty = 2, col = "#DC2626")
           })

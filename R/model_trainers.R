@@ -19,11 +19,53 @@ pr_auc <- function(bin_true, scores) {
   auc
 }
 
-calc_metrics <- function(probs, true) {
+classify_probabilities <- function(probs, classes, threshold = NULL) {
+  if (length(classes) == 2L && !is.null(threshold)) {
+    positive_col <- if (is.null(colnames(probs))) {
+      2L
+    } else {
+      match(classes[2], colnames(probs))
+    }
+    if (length(positive_col) != 1L || is.na(positive_col)) positive_col <- 2L
+    return(classes[ifelse(probs[, positive_col] >= threshold, 2L, 1L)])
+  }
+  classes[apply(probs, 1, which.max)]
+}
+
+predict_nb_probabilities <- function(mod, new_data, class_levels = NULL) {
+  if (inherits(mod, "NaiveBayes")) {
+    prediction <- predict(mod, newdata = new_data, type = "posterior")
+    probs <- if (is.list(prediction)) prediction$posterior else prediction
+  } else if (inherits(mod, "naiveBayes")) {
+    probs <- predict(mod, newdata = new_data, type = "raw")
+  } else {
+    stop("Неподдерживаемый тип модели Наивного Байеса")
+  }
+
+  probs <- as.matrix(probs)
+  if (is.null(colnames(probs))) {
+    if (!is.null(class_levels) && ncol(probs) == length(class_levels)) {
+      colnames(probs) <- class_levels
+    } else {
+      stop("Не удалось определить классы в вероятностях Наивного Байеса")
+    }
+  }
+  if (!is.null(class_levels)) {
+    missing_classes <- setdiff(class_levels, colnames(probs))
+    if (length(missing_classes)) {
+      stop("В вероятностях Наивного Байеса отсутствуют классы: ",
+           paste(missing_classes, collapse = ", "))
+    }
+    probs <- probs[, class_levels, drop = FALSE]
+  }
+  probs
+}
+
+calc_metrics <- function(probs, true, threshold = NULL) {
   classes <- levels(true)
   if (is.null(classes)) classes <- sort(unique(as.character(true)))
   true <- factor(as.character(true), levels = classes)
-  pred <- classes[apply(probs, 1, which.max)]
+  pred <- classify_probabilities(probs, classes, threshold)
   acc <- mean(pred == true)
   
   prec <- recall <- f1 <- numeric(length(classes))
@@ -155,35 +197,68 @@ train_single_model <- function(model_id, params, train_data, test_data, target) 
       list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "ada", label = "AdaBoost")
     },
     "glm" = {
-      if (is_binary_classification(y_train)) {
-        mod <- glm(stats::formula(paste(target, "~ .")), data = train_data, family = binomial())
+      is_binary <- is_binary_classification(y_train)
+      threshold <- if (is_binary) params$threshold %||% 0.5 else NULL
+      if (is_binary) {
+        mod <- glm(
+          stats::formula(paste(target, "~ .")), data = train_data,
+          family = binomial(),
+          control = stats::glm.control(maxit = params$maxit %||% 100)
+        )
         probs <- cbind(1 - predict(mod, X_test, type = "response"), predict(mod, X_test, type = "response"))
       } else {
         mod <- nnet::multinom(stats::formula(paste(target, "~ .")), data = train_data, maxit = params$maxit %||% 100, trace = FALSE)
         probs <- predict(mod, X_test, type = "probs")
       }
       colnames(probs) <- levels(y_train)
-      list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "glm", label = "LogReg")
+      list(model = mod, metrics = calc_metrics(probs, y_test, threshold = threshold),
+           probs = probs, class = "glm", label = "LogReg")
     },
     "knn" = {
       train_kknn <- cbind(Class = y_train, X_train)
-      mod <- kknn::kknn(Class ~ ., train = train_kknn, test = cbind(Class = y_test, X_test), k = params$k %||% 5, kernel = params$kernel %||% "optimal")
+      distance <- as.numeric(params$distance %||% 2)
+      mod <- kknn::kknn(
+        Class ~ ., train = train_kknn, test = cbind(Class = y_test, X_test),
+        k = params$k %||% 5, kernel = params$kernel %||% "optimal",
+        distance = distance
+      )
       probs <- mod$prob; colnames(probs) <- levels(y_train)
-      mod$train_data <- train_kknn; mod$k_value <- params$k %||% 5; mod$kernel_value <- params$kernel %||% "optimal"
+      mod$train_data <- train_kknn
+      mod$k_value <- params$k %||% 5
+      mod$kernel_value <- params$kernel %||% "optimal"
+      mod$distance_value <- distance
       list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "kknn", label = "kNN")
     },
     "rpart" = {
       mod <- rpart::rpart(stats::formula(paste(target, "~ .")), data = train_data,
-        cp = params$cp %||% 0.01, minsplit = params$minsplit %||% 20, maxdepth = params$maxdepth %||% 30)
+        parms = list(split = params$split %||% "gini"),
+        control = rpart::rpart.control(
+          cp = params$cp %||% 0.01,
+          minsplit = params$minsplit %||% 20,
+          minbucket = params$minbucket %||% 7,
+          maxdepth = params$maxdepth %||% 30
+        ))
       probs <- predict(mod, X_test, type = "prob")
       list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "rpart", label = "rpart")
     },
     "nb" = {
-      mod <- e1071::naiveBayes(stats::formula(paste(target, "~ .")), data = train_data, laplace = params$fL %||% 0)
-      probs <- predict(mod, X_test, type = "raw")
-      if (!is.matrix(probs)) probs <- as.matrix(probs)
-      colnames(probs) <- levels(y_train)
-      list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "naiveBayes", label = "NaiveBayes")
+      is_binary <- is_binary_classification(y_train)
+      threshold <- if (is_binary) params$threshold %||% 0.5 else NULL
+      if (isTRUE(params$usekernel %||% FALSE)) {
+        mod <- klaR::NaiveBayes(
+          stats::formula(paste(target, "~ .")), data = train_data,
+          usekernel = TRUE, fL = params$fL %||% 0,
+          adjust = params$adjust %||% 1
+        )
+      } else {
+        mod <- e1071::naiveBayes(
+          stats::formula(paste(target, "~ .")), data = train_data,
+          laplace = params$fL %||% 0
+        )
+      }
+      probs <- predict_nb_probabilities(mod, X_test, levels(y_train))
+      list(model = mod, metrics = calc_metrics(probs, y_test, threshold = threshold),
+           probs = probs, class = "naiveBayes", label = "NaiveBayes")
     },
     "lda" = {
       mod <- MASS::lda(stats::formula(paste(target, "~ .")), data = train_data)
@@ -253,7 +328,13 @@ predict_with_model <- function(mod, new_data, model_id, model_params = list(), c
     "glm" = {
       if (inherits(mod, "glm")) {
         pp <- predict(mod, newdata = new_data, type = "response")
-        cls <- class_levels %||% c("0","1"); p <- cbind(1-pp, pp); colnames(p) <- cls; list(class = cls[ifelse(pp>0.5,2,1)], prob = p)
+        cls <- class_levels %||% c("0","1")
+        p <- cbind(1 - pp, pp)
+        colnames(p) <- cls
+        list(
+          class = classify_probabilities(p, cls, model_params$threshold %||% 0.5),
+          prob = p
+        )
       } else {
         pred <- predict(mod, newdata = new_data, type = "probs")
         if (!is.matrix(pred)) pred <- matrix(pred, nrow=1)
@@ -265,17 +346,23 @@ predict_with_model <- function(mod, new_data, model_id, model_params = list(), c
       td <- model_params$train_data %||% mod$train_data
       kv <- model_params$k %||% mod$k_value %||% 5
       kr <- model_params$kernel %||% mod$kernel_value %||% "optimal"
+      distance <- as.numeric(model_params$distance %||% mod$distance_value %||% 2)
       if (is.null(td)) stop("Для kNN не сохранены обучающие данные")
-      pred <- kknn::kknn(Class ~ ., train = td, test = new_data, k = kv, kernel = kr)
+      pred <- kknn::kknn(
+        Class ~ ., train = td, test = new_data,
+        k = kv, kernel = kr, distance = distance
+      )
       cls <- colnames(pred$prob) %||% class_levels %||% paste0("Class",1:ncol(pred$prob))
       colnames(pred$prob) <- cls; list(class = as.character(pred$fitted.values), prob = pred$prob)
     },
     "rpart" = { pred <- predict(mod, newdata = new_data, type = "prob"); list(class = colnames(pred)[apply(pred,1,which.max)], prob = pred) },
     "nb" = {
-      pred <- predict(mod, newdata = new_data, type = "raw")
-      if (!is.matrix(pred)) pred <- as.matrix(pred)
-      cls <- colnames(pred) %||% class_levels %||% paste0("Class",1:ncol(pred))
-      colnames(pred) <- cls; list(class = cls[apply(pred,1,which.max)], prob = pred)
+      pred <- predict_nb_probabilities(mod, new_data, class_levels)
+      cls <- colnames(pred)
+      list(
+        class = classify_probabilities(pred, cls, model_params$threshold %||% 0.5),
+        prob = pred
+      )
     },
     "lda" = { pred <- predict(mod, newdata = new_data); list(class = as.character(pred$class), prob = pred$posterior) },
     "stack" = {
@@ -369,13 +456,13 @@ predict_stack_base_models <- function(base_models_trained, new_data, class_level
     } else if (inherits(mod, "kknn")) {
       if (is.null(mod$train_data)) stop("Для kNN в стекинге не сохранены обучающие данные")
       pred <- kknn::kknn(Class ~ ., train = mod$train_data, test = new_data,
-        k = mod$k_value %||% 5, kernel = mod$kernel_value %||% "optimal")
+        k = mod$k_value %||% 5, kernel = mod$kernel_value %||% "optimal",
+        distance = mod$distance_value %||% 2)
       probs <- pred$prob
     } else if (inherits(mod, "rpart")) {
       probs <- predict(mod, newdata = new_data, type = "prob")
-    } else if (inherits(mod, "naiveBayes")) {
-      probs <- predict(mod, newdata = new_data, type = "raw")
-      if (!is.matrix(probs)) probs <- as.matrix(probs)
+    } else if (inherits(mod, "naiveBayes") || inherits(mod, "NaiveBayes")) {
+      probs <- predict_nb_probabilities(mod, new_data, class_levels)
     } else if (inherits(mod, "lda")) {
       probs <- predict(mod, newdata = new_data)$posterior
     } else if (inherits(mod, "xgb.Booster")) {

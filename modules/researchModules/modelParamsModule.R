@@ -18,10 +18,10 @@ params_model <- function() {
       base_params = list(),
       meta_params = list()
     ),
-    glm  = list(maxit = 100),
-    knn  = list(k = 5),
-    rpart = list(cp = 0.01, maxdepth = 30),
-    nb   = list(fL = 0),
+    glm  = list(maxit = 100, threshold = 0.5),
+    knn  = list(k = 5, kernel = "optimal", distance = 2),
+    rpart = list(cp = 0.01, maxdepth = 30, minsplit = 20, minbucket = 7, split = "gini"),
+    nb   = list(fL = 0, usekernel = FALSE, adjust = 1, threshold = 0.5),
     lda  = list()
   )
 }
@@ -107,34 +107,103 @@ render_ada_params <- function(ns, prefix, params, n_features = 50) {
   )
 }
 
-render_glm_params <- function(ns, prefix, params, n_features = 50) {
+render_glm_params <- function(ns, prefix, params, n_features = 50,
+                              show_threshold = FALSE, show_multiclass_note = FALSE) {
   id <- function(x) ns(paste0(prefix, x))
   tagList(
-    numericInput(id("maxit"), "maxit", value = params$maxit %||% 100, min = 1, max = 500, step = 10)
+    numericInput(id("maxit"), "Максимальное число итераций",
+                 value = params$maxit %||% 100, min = 1, max = 500, step = 10),
+    if (show_threshold) {
+      tagList(
+        sliderInput(id("threshold"), "Порог положительного класса (2-й уровень)",
+                    min = 0.01, max = 0.99,
+                    value = params$threshold %||% 0.5, step = 0.01),
+        helpText("Если вероятность второго уровня достигает порога, выбирается он; иначе — первый уровень.")
+      )
+    } else if (show_multiclass_note) {
+      helpText("Для нескольких классов предсказывается класс с наибольшей вероятностью; единый порог здесь не применяется.")
+    }
   )
 }
 
 render_knn_params <- function(ns, prefix, params, n_features = 50) {
   id <- function(x) ns(paste0(prefix, x))
   tagList(
-    numericInput(id("k"), "k (кол-во соседей)", value = params$k %||% 5, min = 1, max = 50, step = 1)
+    numericInput(id("k"), "Количество ближайших соседей",
+                 value = params$k %||% 5, min = 1, max = 50, step = 1),
+    selectInput(id("kernel"), "Ядро голосования",
+                choices = c(
+                  "Оптимальное (автоматический выбор)" = "optimal",
+                  "Равномерное" = "rectangular",
+                  "Треугольное" = "triangular",
+                  "Эпанечникова" = "epanechnikov",
+                  "Би-весовое" = "biweight",
+                  "Три-весовое" = "triweight",
+                  "Косинусное" = "cos",
+                  "Обратное расстояние" = "inv",
+                  "Гауссово" = "gaussian"
+                ),
+                selected = params$kernel %||% "optimal",
+                selectize = FALSE),
+    selectInput(id("distance"), "Метрика расстояния",
+                choices = c(
+                  "Евклидово расстояние" = "2",
+                  "Манхэттенское расстояние" = "1"
+                ),
+                selected = as.character(params$distance %||% 2),
+                selectize = FALSE)
   )
 }
 
 render_rpart_params <- function(ns, prefix, params, n_features = 50) {
   id <- function(x) ns(paste0(prefix, x))
   tagList(
-    numericInput(id("cp"), "cp (параметр сложности)",
+    numericInput(id("cp"), "Параметр сложности дерева",
                  value = params$cp %||% 0.01, min = 0.001, max = 1, step = 0.001),
-    numericInput(id("maxdepth"), "maxdepth", value = params$maxdepth %||% 30, min = 1, max = 500, step = 1)
+    numericInput(id("maxdepth"), "Максимальная глубина дерева",
+               value = params$maxdepth %||% 30, min = 1, max = 30, step = 1),
+    numericInput(id("minsplit"), "Минимум объектов для разделения узла",
+               value = params$minsplit %||% 20, min = 2, max = 1000, step = 1),
+    numericInput(id("minbucket"), "Минимум объектов в листе",
+               value = params$minbucket %||% 7, min = 1, max = 500, step = 1),
+    selectInput(id("split"), "Критерий разделения",
+                choices = c("Индекс Джини" = "gini",
+                          "Энтропия" = "information"),
+                selected = params$split %||% "gini",
+                selectize = FALSE)
   )
 }
 
-render_nb_params <- function(ns, prefix, params, n_features = 50) {
+render_nb_params <- function(ns, prefix, params, n_features = 50,
+                             show_threshold = FALSE, show_multiclass_note = FALSE) {
   id <- function(x) ns(paste0(prefix, x))
   tagList(
-    numericInput(id("fL"), "fL (сглаживание Лапласа)",
-                 value = params$fL %||% 0, min = 0, max = 100, step = 0.5)
+    numericInput(id("fL"), "Сглаживание Лапласа",
+                 value = params$fL %||% 0, min = 0, max = 100, step = 0.5),
+    radioButtons(
+      id("usekernel"),
+      "Способ обработки числовых признаков",
+      choices = c(
+        "Нормальное распределение" = "FALSE",
+        "Ядерная оценка плотности" = "TRUE"
+      ),
+      selected = as.character(isTRUE(params$usekernel %||% FALSE)),
+      inline = TRUE
+    ),
+    helpText("Для категориальных признаков используется сглаживание Лапласа."),
+    sliderInput(id("adjust"), "Сглаживание ядра",
+                min = 0.1, max = 5, value = params$adjust %||% 1, step = 0.1),
+    helpText("Сглаживание ядра применяется, если включена ядерная оценка плотности."),
+    if (show_threshold) {
+      tagList(
+        sliderInput(id("threshold"), "Порог положительного класса (2-й уровень)",
+                    min = 0.01, max = 0.99,
+                    value = params$threshold %||% 0.5, step = 0.01),
+        helpText("Если вероятность второго уровня достигает порога, выбирается он; иначе — первый уровень.")
+      )
+    } else if (show_multiclass_note) {
+      helpText("Для нескольких классов предсказывается класс с наибольшей вероятностью; единый порог здесь не применяется.")
+    }
   )
 }
 
@@ -143,17 +212,29 @@ render_lda_params <- function(ns, prefix, params, n_features = 50) {
 }
 
 # Диспетчер
-render_model_params <- function(ns, prefix, model_id, params, n_features = 50) {
+render_model_params <- function(ns, prefix, model_id, params, n_features = 50,
+                                show_glm_threshold = FALSE,
+                                show_multiclass_threshold_note = FALSE,
+                                show_nb_threshold = FALSE,
+                                show_multiclass_nb_note = FALSE) {
   switch(model_id,
     "rf"    = render_rf_params(ns, prefix, params, n_features),
     "et"    = render_et_params(ns, prefix, params, n_features),
     "gbm"   = render_gbm_params(ns, prefix, params, n_features),
     "xgb"   = render_xgb_params(ns, prefix, params, n_features),
     "ada"   = render_ada_params(ns, prefix, params, n_features),
-    "glm"   = render_glm_params(ns, prefix, params, n_features),
+    "glm"   = render_glm_params(
+      ns, prefix, params, n_features,
+      show_threshold = show_glm_threshold,
+      show_multiclass_note = show_multiclass_threshold_note
+    ),
     "knn"   = render_knn_params(ns, prefix, params, n_features),
     "rpart" = render_rpart_params(ns, prefix, params, n_features),
-    "nb"    = render_nb_params(ns, prefix, params, n_features),
+    "nb"    = render_nb_params(
+      ns, prefix, params, n_features,
+      show_threshold = show_nb_threshold,
+      show_multiclass_note = show_multiclass_nb_note
+    ),
     "lda"   = render_lda_params(ns, prefix, params, n_features),
     stop(paste("Неизвестная модель:", model_id))
   )
@@ -255,6 +336,15 @@ modelParamsServer <- function(id, session_data) {
       df <- data_reactive()
       if (!is.null(df)) ncol(df) - 1 else 50
     }
+
+    get_target_class_count <- function() {
+      df <- data_reactive()
+      target <- session_data$model_params$target_var
+      if (is.null(df) || is.null(target) || !(target %in% names(df))) {
+        return(NA_integer_)
+      }
+      length(unique(stats::na.omit(df[[target]])))
+    }
     
     output$params_tabs <- renderUI({
       selected <- input$models_selected
@@ -286,10 +376,26 @@ modelParamsServer <- function(id, session_data) {
     output$params_gbm   <- renderUI({ render_model_params(ns, "gbm_",   "gbm",   session_data$model_params$params$gbm,   get_n_features()) })
     output$params_xgb   <- renderUI({ render_model_params(ns, "xgb_",   "xgb",   session_data$model_params$params$xgb,   get_n_features()) })
     output$params_ada   <- renderUI({ render_model_params(ns, "ada_",   "ada",   session_data$model_params$params$ada,   get_n_features()) })
-    output$params_glm   <- renderUI({ render_model_params(ns, "glm_",   "glm",   session_data$model_params$params$glm,   get_n_features()) })
+    output$params_glm   <- renderUI({
+      class_count <- get_target_class_count()
+      render_model_params(
+        ns, "glm_", "glm", session_data$model_params$params$glm,
+        get_n_features(),
+        show_glm_threshold = identical(class_count, 2L),
+        show_multiclass_threshold_note = !is.na(class_count) && class_count > 2L
+      )
+    })
     output$params_knn   <- renderUI({ render_model_params(ns, "knn_",   "knn",   session_data$model_params$params$knn,   get_n_features()) })
     output$params_rpart <- renderUI({ render_model_params(ns, "rpart_", "rpart", session_data$model_params$params$rpart, get_n_features()) })
-    output$params_nb    <- renderUI({ render_model_params(ns, "nb_",    "nb",    session_data$model_params$params$nb,    get_n_features()) })
+    output$params_nb <- renderUI({
+      class_count <- get_target_class_count()
+      render_model_params(
+        ns, "nb_", "nb", session_data$model_params$params$nb,
+        get_n_features(),
+        show_nb_threshold = !is.na(class_count) && class_count == 2L,
+        show_multiclass_nb_note = !is.na(class_count) && class_count > 2L
+      )
+    })
     output$params_lda   <- renderUI({ render_model_params(ns, "lda_",   "lda",   session_data$model_params$params$lda,   get_n_features()) })
     
     # ---- Параметры стекинга ----
@@ -300,11 +406,17 @@ modelParamsServer <- function(id, session_data) {
       base_tabs <- lapply(base_models, function(bm) {
         bm_params <- p$base_params[[bm]] %||% params_model()[[bm]] %||% list()
         tabPanel(model_names[bm] %||% bm, value = bm, br(),
-                 render_model_params(ns, paste0("stack_", bm, "_"), bm, bm_params, get_n_features()))
+                 render_model_params(ns, paste0("stack_", bm, "_"), bm, bm_params,
+                                     get_n_features()))
       })
       
       # Параметры метамодели (текущей выбранной)
-      meta_params <- p$meta_params %||% params_model()[[p$meta_model]] %||% list()
+      meta_model_id <- input$stack_meta_model %||% p$meta_model %||% "glm"
+      meta_params <- if (identical(meta_model_id, p$meta_model)) {
+        p$meta_params %||% params_model()[[meta_model_id]] %||% list()
+      } else {
+        params_model()[[meta_model_id]] %||% list()
+      }
       
       tagList(
         h5("Настройка стекинга"),
@@ -312,11 +424,25 @@ modelParamsServer <- function(id, session_data) {
           column(6, checkboxGroupInput(ns("stack_base_models"), "Выберите базовые модели",
                                        choices = stackable_models, selected = base_models)),
           column(6, radioButtons(ns("stack_meta_model"), "Выберите метамодель",
-                                 choices = stackable_models, selected = p$meta_model %||% "glm"))
+                                 choices = stackable_models, selected = meta_model_id))
         ),
         hr(),
         h5("Параметры метамодели"),
-        render_model_params(ns, "stack_meta_", p$meta_model %||% "glm", meta_params, get_n_features()),
+        {
+          class_count <- get_target_class_count()
+          render_model_params(
+            ns, "stack_meta_", meta_model_id, meta_params,
+            get_n_features(),
+            show_glm_threshold = !is.na(class_count) && class_count == 2L &&
+              identical(meta_model_id, "glm"),
+            show_multiclass_threshold_note = !is.na(class_count) &&
+              class_count > 2L && identical(meta_model_id, "glm"),
+            show_nb_threshold = !is.na(class_count) && class_count == 2L &&
+              identical(meta_model_id, "nb"),
+            show_multiclass_nb_note = !is.na(class_count) &&
+              class_count > 2L && identical(meta_model_id, "nb")
+          )
+        },
         hr(),
         h5("Параметры базовых моделей"),
         if (length(base_models) > 0) {
@@ -346,10 +472,10 @@ modelParamsServer <- function(id, session_data) {
       gbm = c("n.trees", "interaction.depth", "shrinkage"),
       xgb = c("nrounds", "max_depth", "eta", "subsample"),
       ada = c("mfinal", "maxdepth", "coeflearn"),
-      glm = c("maxit"),
-      knn = c("k"),
-      rpart = c("cp", "maxdepth"),
-      nb = c("fL")
+      glm = c("maxit", "threshold"),
+      knn = c("k", "kernel", "distance"),
+      rpart = c("cp", "maxdepth", "minsplit", "minbucket", "split"),
+      nb = c("fL", "usekernel", "adjust", "threshold")
     )
     
     # Параметры обычных моделей (генерация observer-ов через циклы)
@@ -362,8 +488,10 @@ modelParamsServer <- function(id, session_data) {
           observeEvent(input[[.input_id]], {
             val <- input[[.input_id]]
             if (!is.null(val)) {
-              if (.pname == "replace") {
+              if (.pname == "replace" || .pname == "usekernel") {
                 session_data$model_params$params[[.mid]][[.pname]] <- as.logical(val)
+              } else if (.pname == "distance") {
+                session_data$model_params$params[[.mid]][[.pname]] <- as.numeric(val)
               } else {
                 session_data$model_params$params[[.mid]][[.pname]] <- val
               }
@@ -398,7 +526,11 @@ modelParamsServer <- function(id, session_data) {
       c("gbm", "n.trees"), c("gbm", "interaction.depth"), c("gbm", "shrinkage"),
       c("xgb", "nrounds"), c("xgb", "max_depth"), c("xgb", "eta"), c("xgb", "subsample"),
       c("ada", "mfinal"), c("ada", "maxdepth"), c("ada", "coeflearn"),
-      c("glm", "maxit"), c("knn", "k"), c("rpart", "cp"), c("rpart", "maxdepth"), c("nb", "fL")
+      c("glm", "maxit"), c("glm", "threshold"),
+      c("knn", "k"), c("knn", "kernel"), c("knn", "distance"),
+      c("rpart", "cp"), c("rpart", "maxdepth"), c("rpart", "minsplit"),
+      c("rpart", "minbucket"), c("rpart", "split"),
+      c("nb", "fL"), c("nb", "usekernel"), c("nb", "adjust")
     )
     
     for (.def in stack_param_defs) {
@@ -409,8 +541,10 @@ modelParamsServer <- function(id, session_data) {
         observeEvent(input[[.input_id]], {
           val <- input[[.input_id]]
           if (!is.null(val)) {
-            if (.pname == "replace") {
+            if (.pname == "replace" || .pname == "usekernel") {
               session_data$model_params$params$stack$base_params[[.bm]][[.pname]] <- as.logical(val)
+            } else if (.pname == "distance") {
+              session_data$model_params$params$stack$base_params[[.bm]][[.pname]] <- as.numeric(val)
             } else {
               session_data$model_params$params$stack$base_params[[.bm]][[.pname]] <- val
             }
@@ -425,7 +559,10 @@ modelParamsServer <- function(id, session_data) {
       c("n.trees"), c("interaction.depth"), c("shrinkage"),
       c("nrounds"), c("max_depth"), c("eta"), c("subsample"),
       c("mfinal"), c("maxdepth"), c("coeflearn"),
-      c("maxit"), c("k"), c("cp"), c("fL"), c("minsplit")
+      c("maxit"), c("threshold"), c("k"), c("kernel"), c("distance"),
+      c("cp"), c("fL"),
+      c("minsplit"), c("minbucket"), c("split"),
+      c("usekernel"), c("adjust")
     )
     
     for (.def in meta_param_defs) {
@@ -435,8 +572,10 @@ modelParamsServer <- function(id, session_data) {
         observeEvent(input[[.input_id]], {
           val <- input[[.input_id]]
           if (!is.null(val)) {
-            if (.pname == "replace") {
+            if (.pname == "replace" || .pname == "usekernel") {
               session_data$model_params$params$stack$meta_params[[.pname]] <- as.logical(val)
+            } else if (.pname == "distance") {
+              session_data$model_params$params$stack$meta_params[[.pname]] <- as.numeric(val)
             } else {
               session_data$model_params$params$stack$meta_params[[.pname]] <- val
             }
