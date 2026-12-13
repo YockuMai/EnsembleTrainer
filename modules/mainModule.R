@@ -52,6 +52,11 @@ create_ui <- function() {
     theme = app_theme(),
     tags$head(
       app_css(),
+      # MathJax: локальная копия в www/vendor/mathjax, работает без интернета.
+      # Конфигурация должна идти до загрузки самого движка.
+      tags$script(HTML(mathjax_config_js())),
+      tags$script(src = "vendor/mathjax/es5/tex-chtml.js?v=1", defer = NA),
+      tags$script(HTML(mathjax_typeset_js())),
       tags$script(HTML(app_js())),
       tags$script(HTML(idle_js))
     ),

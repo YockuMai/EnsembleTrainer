@@ -500,8 +500,11 @@
   margin-right: 4px;
 }
 
+/* Текст урока занимает всю ширину карточки: раньше стоял max-width: 74ch,
+   из-за чего справа оставалась большая пустая область */
 .lesson-body {
-  max-width: 74ch;
+  width: 100%;
+  max-width: none;
   color: var(--text);
   font-size: 14.5px;
   line-height: 1.65;
@@ -524,6 +527,86 @@
 
 .lesson-body .alert {
   margin: var(--space-4) 0;
+}
+
+.lesson-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: var(--space-4) 0;
+}
+
+.lesson-data-table {
+  width: 100%;
+  min-width: 760px;
+  margin-bottom: 0;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.lesson-data-table caption {
+  caption-side: top;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 0 0 var(--space-2);
+}
+
+.lesson-data-table th {
+  background: var(--primary-soft);
+  color: var(--primary-active);
+  font-weight: 650;
+}
+
+.lesson-formula {
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  font-size: 15px;
+  text-align: center;
+  /* Длинные формулы не должны растягивать карточку урока */
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Блоки MathJax не добавляют лишних отступов внутри формулы */
+.lesson-formula mjx-container[display="true"] {
+  margin: 0.25em 0;
+}
+
+/* Формулы в вариантах ответов теста наследуют цвет и размер текста */
+.quiz-panel mjx-container {
+  color: inherit;
+}
+
+.quiz-panel mjx-container[display="true"] {
+  margin: 0.25em 0;
+}
+
+.lesson-figure {
+  margin: var(--space-4) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #FFFFFF;
+  overflow: hidden;
+}
+
+.lesson-figure-image {
+  display: block;
+  width: 100%;
+  max-height: 520px;
+  height: auto;
+  margin: 0 auto;
+  object-fit: contain;
+  border-radius: calc(var(--radius-sm) - 2px);
+}
+
+.lesson-figure figcaption {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
 }
 
 .lesson-placeholder {
@@ -592,7 +675,8 @@
   margin-bottom: var(--space-4);
 }
 
-.quiz-panel .radio {
+.quiz-panel .radio,
+.quiz-panel .checkbox {
   margin: 0 0 var(--space-2);
   padding: 11px 14px 11px 40px;
   border: 1px solid var(--border);
@@ -601,12 +685,14 @@
   transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
-.quiz-panel .radio:hover {
+.quiz-panel .radio:hover,
+.quiz-panel .checkbox:hover {
   border-color: var(--primary-soft-2);
   background-color: var(--primary-soft);
 }
 
-.quiz-panel .radio label {
+.quiz-panel .radio label,
+.quiz-panel .checkbox label {
   color: var(--text);
   font-size: 14px;
   font-weight: 500;
@@ -616,10 +702,29 @@
   margin: 0;
 }
 
-.quiz-panel .radio input[type="radio"] {
+.quiz-panel .radio input[type="radio"],
+.quiz-panel .checkbox input[type="checkbox"] {
   margin-left: -26px;
   margin-top: 2px;
   float: left;
+}
+
+.quiz-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin: calc(-1 * var(--space-3)) 0 var(--space-3);
+}
+
+.quiz-multi-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background-color: var(--primary-soft);
+  color: var(--primary-hover);
+  font-size: 11px;
+  font-weight: 650;
+  vertical-align: middle;
 }
 
 .quiz-option-letter {

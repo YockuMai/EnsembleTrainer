@@ -34,7 +34,7 @@ app_theme <- function() {
 
 # Подключение файлов со стилями. Параметр version сбрасывает кеш браузера
 # при изменении дизайна.
-app_css <- function(version = "10") {
+app_css <- function(version = "13") {
   tagList(
     tags$link(rel = "stylesheet", type = "text/css",
               href = paste0("css/tokens.css?v=", version)),
@@ -92,6 +92,12 @@ register_ui_assets <- function(ui) {
 
   # Собственные стили: www/css -> /css/*
   register_dir("css", file.path(getwd(), "www", "css"))
+
+  # Иллюстрации уроков: www/images -> /images/*
+  register_dir("images", file.path(getwd(), "www", "images"))
+
+  # Локальные библиотеки (MathJax): www/vendor -> /vendor/*
+  register_dir("vendor", file.path(getwd(), "www", "vendor"))
 
   # Зависимости UI: bootstrap, font-awesome, DataTables, bslib и т.д.
   deps <- htmltools::findDependencies(ui)

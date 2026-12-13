@@ -96,6 +96,8 @@ app_js <- function() {
   if (window.jQuery) {
     jQuery(document).on('shown.bs.tab shown.bs.collapse shown.bs.modal', scheduleAdjust);
     jQuery(document).on('click', '.nav-tabs a, .nav-tabs .nav-link, .nav-pills a, .nav-pills .nav-link', scheduleAdjust);
+    // Shiny отправляет shiny:value как jQuery-событие — addEventListener его не видит
+    jQuery(document).on('shiny:value shiny:connected', scheduleAdjust);
   }
   window.addEventListener('hashchange', scheduleAdjust);
   document.addEventListener('shiny:value', scheduleAdjust);
@@ -106,4 +108,102 @@ app_js <- function() {
   setTimeout(refreshNav, 400);
 })();
 "
+}
+
+# Конфигурация MathJax (движок подключается из www/vendor/mathjax).
+# Формулы в уроках записываются в TeX-разметке: \( ... \) — в строке текста,
+# \[ ... \] — отдельным блоком (см. math_inline()/math_block() в
+# R/lessons_data.R).
+mathjax_config_js <- function() {
+  r"---(
+window.MathJax = {
+  loader: { paths: { mathjax: "vendor/mathjax/es5" } },
+  tex: {
+    inlineMath: [["\\(", "\\)"]],
+    displayMath: [["$$", "$$"], ["\\[", "\\]"]],
+    processEscapes: true
+  },
+  options: {
+    skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code"]
+  },
+  startup: { typeset: true }
+};
+)---"
+}
+
+# Повторная отрисовка формул: Shiny заменяет содержимое uiOutput при смене
+# урока и при переходе между вопросами теста, поэтому после каждого
+# обновления страницы нужно вызвать typesetPromise() заново.
+mathjax_typeset_js <- function() {
+  r"---(
+(function () {
+  var timer = null;
+  var busy = false;
+  var attempts = 0;
+
+  function hasTex(text) {
+    return text.indexOf('\\(') !== -1 || text.indexOf('\\[') !== -1 ||
+           text.indexOf('$$') !== -1;
+  }
+
+  function typesetNow() {
+    if (!window.MathJax || !window.MathJax.startup || !MathJax.startup.promise) {
+      // MathJax ещё не загрузился — подождём и попробуем снова
+      if (attempts++ < 20) setTimeout(typesetNow, 300);
+      return;
+    }
+    attempts = 0;
+    if (busy) return;
+    busy = true;
+    MathJax.startup.promise
+      .then(function () { return MathJax.typesetPromise(); })
+      .catch(function () { /* ошибка в формуле не должна ломать страницу */ })
+      .then(function () { busy = false; });
+  }
+
+  function schedule() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(typesetNow, 60);
+  }
+
+  function onMutations(records) {
+    for (var i = 0; i < records.length; i++) {
+      var added = records[i].addedNodes;
+      for (var j = 0; j < added.length; j++) {
+        var node = added[j];
+        if (node.nodeType === 3 && hasTex(node.nodeValue || '')) {
+          schedule();
+          return;
+        }
+        if (node.nodeType === 1 && hasTex(node.textContent || '')) {
+          schedule();
+          return;
+        }
+      }
+    }
+  }
+
+  // Shiny отправляет shiny:value как jQuery-событие ($(...).trigger(evt)),
+  // поэтому document.addEventListener его не получает — нужен jQuery.
+  if (window.jQuery) {
+    jQuery(document).on('shiny:value shiny:connected shiny:recalculated',
+                        schedule);
+    jQuery(document).on('shiny:value', function () { attempts = 0; });
+  }
+  document.addEventListener('shiny:value', schedule);
+  document.addEventListener('shiny:connected', schedule);
+  window.addEventListener('load', schedule);
+  window.addEventListener('hashchange', schedule);
+
+  // Страховка: следим за появлением новой TeX-разметки в DOM. После
+  // отрисовки MathJax заменяет исходный текст, поэтому повторных
+  // срабатываний (и зацикливания) не возникает.
+  if (window.MutationObserver) {
+    new MutationObserver(onMutations).observe(document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+  }
+})();
+)---"
 }

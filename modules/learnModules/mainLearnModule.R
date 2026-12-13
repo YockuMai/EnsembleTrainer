@@ -94,7 +94,11 @@ learnServer <- function(id, session_data = NULL) {
 
       prev <- p[[lesson_id]]
       prev_passed <- !is.null(prev) && isTRUE(prev$passed)
-      prev_best <- if (is.null(prev)) 0L else as.integer(prev$best_score %||% 0L)
+      # Сравнивать попытки можно только при одинаковом числе вопросов:
+      # если размер выборки изменился, лучший результат начинается заново.
+      same_total <- !is.null(prev) &&
+        identical(as.integer(prev$total %||% NA_integer_), as.integer(total))
+      prev_best <- if (same_total) as.integer(prev$best_score %||% 0L) else 0L
       prev_attempts <- if (is.null(prev)) 0L else as.integer(prev$attempts %||% 0L)
 
       rec <- list(
@@ -120,30 +124,73 @@ learnServer <- function(id, session_data = NULL) {
       active = FALSE,     # идёт прохождение
       idx = 1L,           # номер текущего вопроса
       answers = list(),   # ответы: list("1" = 2L, "2" = 1L, ...)
+      questions = list(), # вопросы текущей попытки (случайная выборка)
       finished = FALSE,   # тест завершён
       score = 0L,         # число верных ответов
-      total = 0L,         # число вопросов
+      total = 0L,         # число вопросов в попытке
       passed = FALSE      # тест зачтён
     )
 
+    # Вопрос с несколькими верными вариантами задаётся вектором correct:
+    #   correct = c(1, 3)  -> чекбоксы, верны варианты 1 и 3.
+    # Скалярный correct = 2 -> обычные радиокнопки.
+    is_multi <- function(question) length(question$correct) > 1
+
     is_correct <- function(answer, question) {
-      !is.null(answer) && !is.na(answer) &&
-        as.integer(answer) == as.integer(question$correct)
+      answer <- as.integer(answer)
+      answer <- answer[!is.na(answer)]
+      if (length(answer) == 0) return(FALSE)
+      # Ответ верен только при точном совпадении набора номеров.
+      setequal(answer, as.integer(question$correct))
+    }
+
+    # Человекочитаемый список вариантов по номерам: "A) текст; C) текст"
+    format_options <- function(question, idx) {
+      idx <- as.integer(idx)
+      idx <- idx[!is.na(idx) & idx >= 1 & idx <= length(question$options)]
+      if (length(idx) == 0) return("—")
+      paste(sprintf("%s) %s", LETTERS[idx], question$options[idx]),
+            collapse = "; ")
+    }
+
+    # Сколько вопросов попадёт в одну попытку. Размер выборки задаётся
+    # в файле урока полем questions_per_test; если поле не задано или
+    # покрывает весь банк — в тест идут все вопросы урока.
+    questions_per_test <- function(lesson) {
+      bank_size <- length(lesson$quiz)
+      n <- lesson$questions_per_test
+      if (is.null(n) || length(n) != 1 || is.na(n) || n <= 0 || n >= bank_size) {
+        return(bank_size)
+      }
+      as.integer(n)
+    }
+
+    # Случайная выборка вопросов из банка урока (без повторов).
+    pick_questions <- function(lesson) {
+      bank <- lesson$quiz
+      n <- questions_per_test(lesson)
+      if (n >= length(bank)) return(bank)
+      bank[sample.int(length(bank), n)]
     }
 
     reset_quiz <- function() {
       quiz$active <- FALSE
       quiz$idx <- 1L
       quiz$answers <- list()
+      quiz$questions <- list()
       quiz$finished <- FALSE
       quiz$score <- 0L
-      quiz$total <- length(current_lesson()$quiz)
+      quiz$total <- 0L
       quiz$passed <- FALSE
     }
 
     start_quiz <- function() {
-      if (length(current_lesson()$quiz) == 0) return()
+      l <- current_lesson()
+      if (length(l$quiz) == 0) return()
       reset_quiz()
+      # Новая случайная выборка на каждую попытку
+      quiz$questions <- pick_questions(l)
+      quiz$total <- length(quiz$questions)
       quiz$active <- TRUE
     }
 
@@ -168,7 +215,9 @@ learnServer <- function(id, session_data = NULL) {
                     sprintf("Лучший результат: %d из %d",
                             as.integer(rec$best_score %||% 0L),
                             as.integer(rec$total %||% length(l$quiz)))
-                  } else "Тест пройден",
+                  } else {
+                    "Тест пройден"
+                  },
                   icon("check-circle"))
               }
             )
@@ -197,11 +246,15 @@ learnServer <- function(id, session_data = NULL) {
     # ---- Тест (внизу, отдельная изменяющаяся часть) ----
     output$quiz_panel <- renderUI({
       l <- current_lesson()
-      questions <- l$quiz
+      bank <- l$quiz
+      bank_total <- length(bank)
+
+      # Вопросы попытки — случайная выборка, зафиксированная при старте теста
+      questions <- if (quiz$active || quiz$finished) quiz$questions else bank
       total <- length(questions)
 
       # Тест для урока ещё не добавлен
-      if (total == 0) {
+      if (bank_total == 0) {
         return(div(class = "quiz-empty",
           div(class = "alert alert-info",
             icon("info-circle"), " ",
@@ -211,11 +264,23 @@ learnServer <- function(id, session_data = NULL) {
 
       # --- Экран 1: старт теста ---
       if (!quiz$active && !quiz$finished) {
+        per_test <- questions_per_test(l)
+        count_text <- if (bank_total > per_test) {
+          sprintf("Вопросов: %d — случайная выборка из %d.",
+                  per_test, bank_total)
+        } else {
+          sprintf("Вопросов: %d.", per_test)
+        }
+        hint <- if (any(vapply(bank, is_multi, logical(1)))) {
+          paste(count_text,
+                "В части заданий верных вариантов несколько — отметьте все.")
+        } else {
+          paste(count_text, "В каждом вопросе выберите один вариант ответа.")
+        }
+
         return(div(class = "quiz-screen",
           h4(class = "quiz-intro-title", "Тест по уроку «", l$title, "»"),
-          p(class = "quiz-intro-text",
-            sprintf("Вопросов: %d. В каждом вопросе выберите один вариант ответа.",
-                    total)),
+          p(class = "quiz-intro-text", hint),
           actionButton(ns("quiz_start"), "Начать тест",
                        class = "btn-primary",
                        icon = icon("play"))
@@ -234,13 +299,15 @@ learnServer <- function(id, session_data = NULL) {
           div(class = paste("quiz-review-item", if (ok) "correct" else "wrong"),
             div(class = "quiz-review-head",
               icon(if (ok) "check-circle" else "times-circle"), " ",
-              tags$b(sprintf("Вопрос %d.", k)), " ", q$question
+              tags$b(sprintf("Вопрос %d.", k)), " ", q$question,
+              if (is_multi(q)) {
+                span(class = "quiz-multi-badge", "несколько ответов")
+              }
             ),
             div(class = "quiz-review-answer",
-              "Ваш ответ: ",
-              if (is.null(answer)) "—" else q$options[[as.integer(answer)]],
+              "Ваш ответ: ", format_options(q, answer),
               if (!ok) tagList(br(), "Правильный ответ: ",
-                               q$options[[as.integer(q$correct)]])
+                               format_options(q, q$correct))
             ),
             if (!is.null(q$explanation)) {
               div(class = "quiz-review-note", q$explanation)
@@ -283,6 +350,15 @@ learnServer <- function(id, session_data = NULL) {
       q <- questions[[i]]
       saved <- isolate(quiz$answers[[as.character(i)]])
       pct <- round(100 * i / total)
+      multi <- is_multi(q)
+
+      answer_choices <- lapply(seq_along(q$options), function(k) {
+        tagList(span(class = "quiz-option-letter", LETTERS[k]), " ",
+                q$options[[k]])
+      })
+      answer_values <- as.character(seq_along(q$options))
+      answer_selected <- if (is.null(saved)) character(0) else as.character(saved)
+      answer_input_id <- ns(paste0("quiz_answer_", i))
 
       div(class = "quiz-screen quiz-question-screen",
         div(class = "progress",
@@ -293,16 +369,28 @@ learnServer <- function(id, session_data = NULL) {
         ),
         div(class = "quiz-step", sprintf("Вопрос %d из %d", i, total)),
         div(class = "quiz-question", q$question),
-        radioButtons(
-          inputId = ns(paste0("quiz_answer_", i)),
-          label = NULL,
-          choiceNames = lapply(seq_along(q$options), function(k) {
-            tagList(span(class = "quiz-option-letter", LETTERS[k]), " ",
-                    q$options[[k]])
-          }),
-          choiceValues = as.character(seq_along(q$options)),
-          selected = if (is.null(saved)) character(0) else as.character(saved)
-        ),
+        if (multi) {
+          div(class = "quiz-hint",
+              "Верных вариантов несколько — отметьте все подходящие.")
+        },
+        # correct = c(1, 3) -> чекбоксы, correct = 2 -> радиокнопки
+        if (multi) {
+          checkboxGroupInput(
+            inputId = answer_input_id,
+            label = NULL,
+            choiceNames = answer_choices,
+            choiceValues = answer_values,
+            selected = answer_selected
+          )
+        } else {
+          radioButtons(
+            inputId = answer_input_id,
+            label = NULL,
+            choiceNames = answer_choices,
+            choiceValues = answer_values,
+            selected = answer_selected
+          )
+        },
         div(class = "quiz-footer",
           if (i > 1) {
             actionButton(ns("quiz_prev"), "Назад", icon = icon("arrow-left"))
@@ -331,7 +419,16 @@ learnServer <- function(id, session_data = NULL) {
         h3(class = "lesson-heading", l$title),
         div(class = "lesson-meta",
           span(icon("clock"), " ", l$duration),
-          span(icon("question-circle"), " Вопросов в тесте: ", length(l$quiz))
+          span(icon("question-circle"), " Вопросов в тесте: ",
+               {
+                 bank_total <- length(l$quiz)
+                 per_test <- questions_per_test(l)
+                 if (bank_total > per_test) {
+                   sprintf("%d из %d (случайно)", per_test, bank_total)
+                 } else {
+                   as.character(per_test)
+                 }
+               })
         ),
         div(class = "lesson-body", l$content)
       )
@@ -346,17 +443,28 @@ learnServer <- function(id, session_data = NULL) {
     })
 
     observeEvent(input$quiz_next, {
-      l <- current_lesson()
-      questions <- l$quiz
+      questions <- quiz$questions
       total <- length(questions)
       i <- quiz$idx
+      if (total == 0) return()
 
-      answer <- input[[paste0("quiz_answer_", i)]]
-      if (is.null(answer) || !nzchar(answer)) {
-        showNotification("Выберите вариант ответа", type = "warning")
+      # radioButtons отдаёт одну строку, checkboxGroupInput — character vector
+      answer <- suppressWarnings(
+        as.integer(input[[paste0("quiz_answer_", i)]])
+      )
+      answer <- answer[!is.na(answer)]
+      if (length(answer) == 0) {
+        showNotification(
+          if (is_multi(questions[[i]])) {
+            "Отметьте хотя бы один вариант ответа"
+          } else {
+            "Выберите вариант ответа"
+          },
+          type = "warning"
+        )
         return()
       }
-      quiz$answers[[as.character(i)]] <- as.integer(answer)
+      quiz$answers[[as.character(i)]] <- sort(unique(answer))
 
       # Не последний вопрос — переходим к следующему
       if (i < total) {
@@ -370,7 +478,7 @@ learnServer <- function(id, session_data = NULL) {
       }, logical(1)))
 
       # Сохраняем результат прохождения в session_data — прогресс переживает сессию
-      rec <- record_result(l$id, score, total)
+      rec <- record_result(selected_id(), score, total)
 
       quiz$score <- as.integer(score)
       quiz$total <- total

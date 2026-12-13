@@ -112,3 +112,6 @@ testthat/
 *.bak
 *.backup
 *.orig
+
+# Документация сторонних библиотек (см. правило *.md выше)
+!www/vendor/mathjax/README.md
