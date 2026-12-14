@@ -19,6 +19,13 @@ pr_auc <- function(bin_true, scores) {
   auc
 }
 
+ranger_mtry <- function(n_features, params) {
+  fraction <- suppressWarnings(as.numeric(params$feature_fraction %||% 0.5))
+  if (!is.finite(fraction)) fraction <- 0.5
+  fraction <- min(1, max(0.1, fraction))
+  max(1L, min(n_features, as.integer(floor(n_features * fraction))))
+}
+
 classify_probabilities <- function(probs, classes, threshold = NULL) {
   if (length(classes) == 2L && !is.null(threshold)) {
     positive_col <- if (is.null(colnames(probs))) {
@@ -132,28 +139,55 @@ train_single_model <- function(model_id, params, train_data, test_data, target) 
   
   switch(model_id,
     "rf" = {
-      mod <- randomForest::randomForest(x = X_train, y = y_train,
-        ntree = params$ntree %||% 500, mtry = params$mtry %||% floor(sqrt(ncol(X_train))),
-        nodesize = params$nodesize %||% 5, importance = FALSE)
-      probs <- predict(mod, X_test, type = "prob")
-      list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "randomForest", label = "RandomForest")
+      mod <- ranger::ranger(
+        dependent.variable.name = target, data = train_data,
+        num.trees = params$ntree %||% 500,
+        mtry = ranger_mtry(ncol(X_train), params),
+        min.node.size = params$minsplit %||% 2,
+        max.depth = params$maxdepth %||% 30,
+        replace = TRUE,
+        sample.fraction = params$sample_fraction %||% 0.8,
+        splitrule = "gini",
+        probability = TRUE,
+        seed = 123
+      )
+      probs <- predict(mod, data = X_test)$predictions
+      colnames(probs) <- levels(y_train)
+      threshold <- if (is_binary_classification(y_train)) params$threshold %||% 0.5 else NULL
+      list(model = mod, metrics = calc_metrics(probs, y_test, threshold),
+           probs = probs, class = "ranger", label = "RandomForest")
     },
     "et" = {
       mod <- ranger::ranger(dependent.variable.name = target, data = train_data,
-        num.trees = params$ntree %||% 500, mtry = params$mtry %||% floor(sqrt(ncol(train_data)-1)),
-        min.node.size = params$nodesize %||% 5, splitrule = "extratrees",
-        replace = FALSE, sample.fraction = 1, probability = TRUE, seed = 123)
+        num.trees = params$ntree %||% 500,
+        mtry = ranger_mtry(ncol(X_train), params),
+        min.node.size = params$minsplit %||% 2,
+        max.depth = params$maxdepth %||% 30,
+        splitrule = "extratrees",
+        replace = FALSE,
+        sample.fraction = params$sample_fraction %||% 0.8,
+        probability = TRUE, seed = 123)
       probs <- predict(mod, data = X_test)$predictions
       colnames(probs) <- levels(y_train)
-      list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "ranger", label = "ExtraTrees")
+      threshold <- if (is_binary_classification(y_train)) params$threshold %||% 0.5 else NULL
+      list(model = mod, metrics = calc_metrics(probs, y_test, threshold),
+           probs = probs, class = "ranger", label = "ExtraTrees")
     },
     "gbm" = {
-      mod <- gbm::gbm(stats::formula(paste(target, "~ .")), data = train_data,
+      is_binary <- is_binary_classification(y_train)
+      threshold <- if (is_binary) params$threshold %||% 0.5 else NULL
+      gbm_train_data <- train_data
+      if (is_binary) gbm_train_data[[target]] <- as.numeric(y_train) - 1
+      mod <- gbm::gbm(stats::formula(paste(target, "~ .")), data = gbm_train_data,
         n.trees = params$n.trees %||% 500, interaction.depth = params$interaction.depth %||% 3,
-        shrinkage = params$shrinkage %||% 0.1, bag.fraction = params$bag.fraction %||% 0.5,
-        distribution = "multinomial", verbose = FALSE)
+        shrinkage = params$shrinkage %||% 0.1,
+        bag.fraction = params$bag_fraction %||% params$bag.fraction %||% 0.5,
+        distribution = if (is_binary) "bernoulli" else "multinomial", verbose = FALSE)
       p_raw <- predict(mod, X_test, n.trees = params$n.trees %||% 500, type = "response")
-      if (is.array(p_raw) && length(dim(p_raw)) == 3) {
+      if (is_binary) {
+        positive <- as.numeric(p_raw)
+        probs <- cbind(1 - positive, positive)
+      } else if (is.array(p_raw) && length(dim(p_raw)) == 3) {
         n_trees_pred <- min(params$n.trees %||% 500, dim(p_raw)[3])
         slice <- p_raw[, , n_trees_pred]
         probs <- matrix(as.numeric(slice), nrow = dim(p_raw)[1], ncol = dim(p_raw)[2])
@@ -162,30 +196,52 @@ train_single_model <- function(model_id, params, train_data, test_data, target) 
         probs <- as.matrix(p_raw)
         dimnames(probs) <- NULL
       }
-      if (any(rowSums(probs, na.rm = TRUE) == 0)) {
+      if (!is_binary && any(rowSums(probs, na.rm = TRUE) == 0)) {
         probs <- probs / rowSums(probs, na.rm = TRUE)
       }
       colnames(probs) <- levels(y_train)
-      list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "gbm", label = "GBM")
+      list(model = mod, metrics = calc_metrics(probs, y_test, threshold),
+           probs = probs, class = "gbm", label = "GBM")
     },
     "xgb" = {
+      is_binary <- is_binary_classification(y_train)
+      threshold <- if (is_binary) params$threshold %||% 0.5 else NULL
       X_train_num <- df_to_numeric_matrix(X_train); X_test_num <- df_to_numeric_matrix(X_test)
       if (any(is.na(X_train_num)) || any(is.na(X_test_num))) stop("NA в данных")
       dtrain <- xgboost::xgb.DMatrix(X_train_num, label = as.numeric(y_train)-1)
       dtest <- xgboost::xgb.DMatrix(X_test_num, label = as.numeric(y_test)-1)
-      mod <- xgboost::xgb.train(list(objective = "multi:softprob", num_class = length(unique(y_train)),
-        max_depth = params$max_depth %||% 6, eta = params$eta %||% 0.3, subsample = params$subsample %||% 1), dtrain,
+      mod <- xgboost::xgb.train(list(
+        objective = if (is_binary) "binary:logistic" else "multi:softprob",
+        num_class = if (is_binary) 1 else length(unique(y_train)),
+        max_depth = params$max_depth %||% 6,
+        eta = params$eta %||% 0.3,
+        subsample = params$subsample %||% 1,
+        colsample_bytree = params$colsample_bytree %||% 0.8,
+        min_child_weight = params$min_child_weight %||% 1,
+        gamma = params$gamma %||% 0,
+        alpha = params$reg_alpha %||% 0,
+        lambda = params$reg_lambda %||% 1), dtrain,
         nrounds = params$nrounds %||% 100, verbose = 0)
+      attr(mod, "feature_names") <- colnames(X_train_num)
       raw <- predict(mod, dtest)
-      ncls <- length(levels(y_train))
-      probs <- matrix(as.numeric(raw), nrow = nrow(X_test), ncol = ncls, byrow = TRUE)
+      if (is_binary) {
+        positive <- as.numeric(raw)
+        probs <- cbind(1 - positive, positive)
+      } else {
+        ncls <- length(levels(y_train))
+        probs <- matrix(as.numeric(raw), nrow = nrow(X_test), ncol = ncls, byrow = TRUE)
+      }
       colnames(probs) <- levels(y_train)
-      list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "xgboost", label = "XGBoost")
+      list(model = mod, metrics = calc_metrics(probs, y_test, threshold),
+           probs = probs, class = "xgboost", label = "XGBoost")
     },
     "ada" = {
-      if (is_binary_classification(y_train)) {
+      is_binary <- is_binary_classification(y_train)
+      threshold <- if (is_binary) params$threshold %||% 0.5 else NULL
+      if (is_binary) {
         mod <- ada::ada(stats::formula(paste(target, "~ .")), data = train_data,
-          iter = params$mfinal %||% 100, loss = "exponential")
+          iter = params$mfinal %||% 100, loss = "exponential",
+          control = rpart::rpart.control(maxdepth = params$maxdepth %||% 2, minsplit = 10))
         probs <- predict(mod, newdata = test_data, type = "prob")
       } else {
         mod <- adabag::boosting(stats::formula(paste(target, "~ .")), data = train_data,
@@ -194,7 +250,8 @@ train_single_model <- function(model_id, params, train_data, test_data, target) 
         probs <- predict(mod, newdata = test_data)$prob
       }
       colnames(probs) <- levels(y_train)
-      list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "ada", label = "AdaBoost")
+      list(model = mod, metrics = calc_metrics(probs, y_test, threshold),
+           probs = probs, class = "ada", label = "AdaBoost")
     },
     "glm" = {
       is_binary <- is_binary_classification(y_train)
@@ -261,9 +318,18 @@ train_single_model <- function(model_id, params, train_data, test_data, target) 
            probs = probs, class = "naiveBayes", label = "NaiveBayes")
     },
     "lda" = {
-      mod <- MASS::lda(stats::formula(paste(target, "~ .")), data = train_data)
+      is_binary <- is_binary_classification(y_train)
+      threshold <- if (is_binary) params$threshold %||% 0.5 else NULL
+      lda_args <- list(
+        stats::formula(paste(target, "~ .")),
+        data = train_data,
+        tol = params$tol %||% 1e-4
+      )
+      mod <- do.call(MASS::lda, lda_args)
       probs <- predict(mod, X_test)$posterior
-      list(model = mod, metrics = calc_metrics(probs, y_test), probs = probs, class = "lda", label = "LDA")
+      colnames(probs) <- levels(y_train)
+      list(model = mod, metrics = calc_metrics(probs, y_test, threshold = threshold),
+           probs = probs, class = "lda", label = "LDA")
     },
     stop(paste("Неизвестная модель:", model_id))
   )
@@ -274,8 +340,24 @@ train_single_model <- function(model_id, params, train_data, test_data, target) 
 # =============================================================================
 predict_with_model <- function(mod, new_data, model_id, model_params = list(), class_levels = NULL) {
   switch(model_id,
-    "rf" = { pred <- predict(mod, newdata = new_data, type = "prob"); list(class = colnames(pred)[apply(pred,1,which.max)], prob = pred) },
-    "et" = { pred <- predict(mod, data = new_data); p <- pred$predictions; list(class = colnames(p)[apply(p,1,which.max)], prob = p) },
+    "rf" = {
+      if (inherits(mod, "ranger")) {
+        pred <- predict(mod, data = new_data)$predictions
+        cls <- colnames(pred) %||% class_levels %||% paste0("Class", 1:ncol(pred))
+        colnames(pred) <- cls
+        list(class = classify_probabilities(pred, cls, model_params$threshold %||% 0.5), prob = pred)
+      } else {
+        pred <- predict(mod, newdata = new_data, type = "prob")
+        cls <- colnames(pred) %||% class_levels %||% paste0("Class", 1:ncol(pred))
+        list(class = classify_probabilities(pred, cls, model_params$threshold %||% 0.5), prob = pred)
+      }
+    },
+    "et" = {
+      pred <- predict(mod, data = new_data)$predictions
+      cls <- colnames(pred) %||% class_levels %||% paste0("Class", 1:ncol(pred))
+      colnames(pred) <- cls
+      list(class = classify_probabilities(pred, cls, model_params$threshold %||% 0.5), prob = pred)
+    },
     "gbm" = {
       n_trees <- model_params$n.trees %||% mod$n.trees %||% 100
       pred <- predict(mod, newdata = new_data, n.trees = n_trees, type = "response")
@@ -287,25 +369,38 @@ predict_with_model <- function(mod, new_data, model_id, model_params = list(), c
         dimnames(p) <- NULL
         cls <- class_levels %||% paste0("Class",1:ncol(p))
         colnames(p) <- cls
-        list(class = cls[apply(p,1,which.max)], prob = p)
+        list(class = classify_probabilities(p, cls, model_params$threshold %||% 0.5), prob = p)
       } else if (is.matrix(pred)) {
         p <- as.matrix(pred); dimnames(p) <- NULL
         cls <- class_levels %||% colnames(p) %||% paste0("Class",1:ncol(p))
         colnames(p) <- cls
-        list(class = cls[apply(p,1,which.max)], prob = p)
+        list(class = classify_probabilities(p, cls, model_params$threshold %||% 0.5), prob = p)
       } else {
-        cls <- class_levels %||% c("0","1"); p <- matrix(pred, nrow=1)
-        dimnames(p) <- NULL; colnames(p) <- cls
-        list(class = cls[which.max(p[1,])], prob = p)
+        cls <- class_levels %||% c("0","1")
+        positive <- as.numeric(pred)
+        p <- cbind(1 - positive, positive)
+        dimnames(p) <- NULL
+        colnames(p) <- cls
+        list(class = classify_probabilities(p, cls, model_params$threshold %||% 0.5), prob = p)
       }
     },
     "xgb" = {
-      raw <- predict(mod, xgboost::xgb.DMatrix(df_to_numeric_matrix(new_data)))
+      predict_data <- new_data
+      feature_names <- attr(mod, "feature_names")
+      if (!is.null(feature_names) && all(feature_names %in% names(predict_data))) {
+        predict_data <- predict_data[, feature_names, drop = FALSE]
+      }
+      raw <- predict(mod, xgboost::xgb.DMatrix(df_to_numeric_matrix(predict_data)))
       ncls <- length(class_levels %||% c("0","1"))
-      p <- matrix(as.numeric(raw), ncol = ncls, byrow = TRUE)
       cls <- class_levels %||% paste0("Class", 1:ncls)
+      if (ncls == 2 && length(raw) == NROW(new_data)) {
+        positive <- as.numeric(raw)
+        p <- cbind(1 - positive, positive)
+      } else {
+        p <- matrix(as.numeric(raw), ncol = ncls, byrow = TRUE)
+      }
       colnames(p) <- cls
-      list(class = cls[apply(p, 1, which.max)], prob = p)
+      list(class = classify_probabilities(p, cls, model_params$threshold %||% 0.5), prob = p)
     },
     "ada" = {
       if (inherits(mod, "ada")) {
@@ -313,16 +408,16 @@ predict_with_model <- function(mod, new_data, model_id, model_params = list(), c
         if (is.data.frame(pred)) pred <- as.matrix(pred)
         cls <- colnames(pred) %||% class_levels %||% paste0("Class", 1:ncol(pred))
         colnames(pred) <- cls
-        list(class = cls[apply(pred, 1, which.max)], prob = pred)
+        list(class = classify_probabilities(pred, cls, model_params$threshold %||% 0.5), prob = pred)
       } else {
         pred <- predict(mod, newdata = new_data)
         if (is.data.frame(pred$prob)) pred$prob <- as.matrix(pred$prob)
         cls <- colnames(pred$prob) %||% class_levels %||% paste0("Class", 1:ncol(pred$prob))
         colnames(pred$prob) <- cls
-        if (is.null(pred$class) || all(is.na(as.character(pred$class)))) {
-          pred$class <- cls[apply(pred$prob, 1, which.max)]
-        }
-        list(class = as.character(pred$class), prob = pred$prob)
+        list(
+          class = classify_probabilities(pred$prob, cls, model_params$threshold %||% 0.5),
+          prob = pred$prob
+        )
       }
     },
     "glm" = {
@@ -364,7 +459,16 @@ predict_with_model <- function(mod, new_data, model_id, model_params = list(), c
         prob = pred
       )
     },
-    "lda" = { pred <- predict(mod, newdata = new_data); list(class = as.character(pred$class), prob = pred$posterior) },
+    "lda" = {
+      pred <- predict(mod, newdata = new_data)
+      probs <- pred$posterior
+      cls <- colnames(probs) %||% class_levels %||% paste0("Class", 1:ncol(probs))
+      colnames(probs) <- cls
+      list(
+        class = classify_probabilities(probs, cls, model_params$threshold %||% 0.5),
+        prob = probs
+      )
+    },
     "stack" = {
       # Поддерживаем оба формата: список-обёртка и атрибуты
       if (is.list(mod) && inherits(mod, "stacking_model")) {

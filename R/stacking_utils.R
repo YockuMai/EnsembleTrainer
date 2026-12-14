@@ -153,27 +153,40 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
     },
     
     "rf" = {
-      mod <- randomForest::randomForest(
-        Class ~ ., data = meta_train,
-        ntree = meta_params$ntree %||% 500,
-        mtry = meta_params$mtry %||% floor(sqrt(ncol(meta_train) - 1)),
-        nodesize = meta_params$nodesize %||% 5
+      n_features <- ncol(meta_train) - 1
+      feature_fraction <- meta_params$feature_fraction %||% 0.5
+      mtry <- max(1L, min(n_features, as.integer(floor(n_features * feature_fraction))))
+      mod <- ranger::ranger(
+        dependent.variable.name = "Class", data = meta_train,
+        num.trees = meta_params$ntree %||% 500,
+        mtry = mtry,
+        min.node.size = meta_params$minsplit %||% 2,
+        max.depth = meta_params$maxdepth %||% 30,
+        replace = TRUE,
+        sample.fraction = meta_params$sample_fraction %||% 0.8,
+        splitrule = "gini",
+        probability = TRUE,
+        seed = 123
       )
-      probs <- predict(mod, newdata = meta_test, type = "prob")
+      probs <- predict(mod, data = meta_test)$predictions
       colnames(probs) <- y_train_levels
       list(model = mod, probs = probs)
     },
     
     "et" = {
+      n_features <- ncol(meta_train) - 1
+      feature_fraction <- meta_params$feature_fraction %||% 0.5
+      mtry <- max(1L, min(n_features, as.integer(floor(n_features * feature_fraction))))
       mod <- ranger::ranger(
         dependent.variable.name = "Class",
         data = meta_train,
         num.trees = meta_params$ntree %||% 500,
-        mtry = meta_params$mtry %||% floor(sqrt(ncol(meta_train) - 1)),
-        min.node.size = meta_params$nodesize %||% 5,
+        mtry = mtry,
+        min.node.size = meta_params$minsplit %||% 2,
+        max.depth = meta_params$maxdepth %||% 30,
         splitrule = "extratrees",
         replace = FALSE,
-        sample.fraction = 1,
+        sample.fraction = meta_params$sample_fraction %||% 0.8,
         probability = TRUE,
         seed = 123
       )
@@ -206,7 +219,10 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
         eta = meta_params$eta %||% 0.1,
         subsample = meta_params$subsample %||% 0.8,
         colsample_bytree = meta_params$colsample_bytree %||% 0.8,
-        min_child_weight = 1
+        min_child_weight = meta_params$min_child_weight %||% 1,
+        gamma = meta_params$gamma %||% 0,
+        alpha = meta_params$reg_alpha %||% 0,
+        lambda = meta_params$reg_lambda %||% 1
       )
       if (!is_binary) xgb_params$num_class <- length(unique(meta_train$Class))
       
@@ -230,7 +246,8 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
         mod <- ada::ada(
           Class ~ ., data = meta_train,
           iter = meta_params$mfinal %||% 100,
-          loss = "exponential"
+          loss = "exponential",
+          control = rpart::rpart.control(maxdepth = meta_params$maxdepth %||% 2, minsplit = 10)
         )
         probs <- predict(mod, newdata = meta_test, type = "prob")
       } else {
@@ -266,18 +283,24 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
     },
     
     "gbm" = {
+      is_binary <- is_binary_classification(meta_train$Class)
+      gbm_meta_train <- meta_train
+      if (is_binary) gbm_meta_train$Class <- as.numeric(meta_train$Class) - 1
       mod <- gbm::gbm(
         Class ~ .,
-        data = meta_train,
+        data = gbm_meta_train,
         n.trees = meta_params$n.trees %||% 500,
         interaction.depth = meta_params$interaction.depth %||% 3,
         shrinkage = meta_params$shrinkage %||% 0.01,
-        bag.fraction = meta_params$bag.fraction %||% 0.5,
-        distribution = "multinomial",
+        bag.fraction = meta_params$bag_fraction %||% meta_params$bag.fraction %||% 0.5,
+        distribution = if (is_binary) "bernoulli" else "multinomial",
         verbose = FALSE
       )
       p_raw <- predict(mod, meta_test, n.trees = meta_params$n.trees %||% 500, type = "response")
-      if (is.array(p_raw) && length(dim(p_raw)) == 3) {
+      if (is_binary) {
+        positive <- as.numeric(p_raw)
+        probs <- cbind(1 - positive, positive)
+      } else if (is.array(p_raw) && length(dim(p_raw)) == 3) {
         probs <- as.matrix(p_raw[, , 1])
         # Убираем dimnames, которые могут вызывать ошибку
         dimnames(probs) <- NULL
@@ -327,7 +350,11 @@ train_meta_model <- function(meta_train, meta_test, meta_model_id, y_train_level
     },
     
     "lda" = {
-      mod <- MASS::lda(Class ~ ., data = meta_train, method = "moment")
+      lda_args <- list(
+        Class ~ ., data = meta_train,
+        tol = meta_params$tol %||% 1e-4
+      )
+      mod <- do.call(MASS::lda, lda_args)
       probs <- predict(mod, newdata = meta_test)$posterior
       colnames(probs) <- y_train_levels
       list(model = mod, probs = probs)
@@ -352,7 +379,10 @@ train_stacking <- function(params, train_data, test_data, target) {
   }
   
   # Генерация мета-признаков
-  meta <- generate_meta_features(base_models, base_params, train_data, test_data, target)
+  meta <- generate_meta_features(
+    base_models, base_params, train_data, test_data, target,
+    k = params$n_folds %||% 5
+  )
   
   # Обучение метамодели с пользовательскими параметрами
   y_train_levels <- levels(train_data[[target]])
@@ -360,7 +390,7 @@ train_stacking <- function(params, train_data, test_data, target) {
   
   # Расчёт метрик
   y_test <- test_data[[target]]
-  threshold <- if (meta_model_id %in% c("glm", "nb") &&
+  threshold <- if (meta_model_id %in% c("glm", "nb", "lda", "rf", "et", "gbm", "xgb", "ada") &&
                    is_binary_classification(y_test)) {
     meta_params$threshold %||% 0.5
   } else {

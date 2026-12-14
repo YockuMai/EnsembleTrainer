@@ -2,19 +2,24 @@
 
 # =============================================================================
 # Модуль настройки параметров моделей (только UI + сохранение параметров)
-# Константы stackable_models, model_names, all_model_choices определены в R/shared_utils.R
+# Константы stackable_models, model_names и группы моделей определены в R/shared_utils.R
 # =============================================================================
 
 params_model <- function() {
   list(
-    rf   = list(ntree = 500, mtry = floor(sqrt(5)), nodesize = 5, maxnodes = NULL, replace = TRUE),
-    et   = list(ntree = 500, mtry = floor(sqrt(5)), nodesize = 5),
-    gbm  = list(n.trees = 500, interaction.depth = 3, shrinkage = 0.1),
-    xgb  = list(nrounds = 1000, max_depth = 6, eta = 0.1, subsample = 0.8),
-    ada  = list(mfinal = 100, maxdepth = 2, coeflearn = "Breiman"),
+    rf   = list(ntree = 500, feature_fraction = 0.5, sample_fraction = 0.8,
+                minsplit = 2, maxdepth = 30, threshold = 0.5),
+    et   = list(ntree = 500, feature_fraction = 0.5, sample_fraction = 0.8,
+                minsplit = 2, maxdepth = 30, threshold = 0.5),
+    gbm  = list(n.trees = 500, interaction.depth = 3, shrinkage = 0.1, bag_fraction = 0.5, threshold = 0.5),
+    xgb  = list(nrounds = 1000, max_depth = 6, eta = 0.1, subsample = 0.8,
+                colsample_bytree = 0.8, min_child_weight = 1,
+                gamma = 0, reg_alpha = 0, reg_lambda = 1, threshold = 0.5),
+    ada  = list(mfinal = 100, maxdepth = 2, coeflearn = "Breiman", threshold = 0.5),
     stack = list(
       base_models = c("rf", "gbm", "rpart", "knn", "lda"),
       meta_model = "glm",
+      n_folds = 5,
       base_params = list(),
       meta_params = list()
     ),
@@ -22,7 +27,7 @@ params_model <- function() {
     knn  = list(k = 5, kernel = "optimal", distance = 2),
     rpart = list(cp = 0.01, maxdepth = 30, minsplit = 20, minbucket = 7, split = "gini"),
     nb   = list(fL = 0, usekernel = FALSE, adjust = 1, threshold = 0.5),
-    lda  = list()
+    lda  = list(tol = 1e-4, threshold = 0.5)
   )
 }
 
@@ -31,79 +36,114 @@ params_model <- function() {
 # Каждая принимает: ns, prefix (строка перед именем параметра), params, n_features
 # =============================================================================
 
-render_rf_params <- function(ns, prefix, params, n_features = 50) {
-  max_mtry <- max(1, n_features)
+render_rf_params <- function(ns, prefix, params, n_features = 50,
+                             show_threshold = FALSE, show_multiclass_note = FALSE) {
   id <- function(x) ns(paste0(prefix, x))
-  mtry_val <- params$mtry
-  if (is.null(mtry_val) || is.na(mtry_val) || mtry_val > max_mtry) mtry_val <- floor(sqrt(max_mtry))
   tagList(
-    numericInput(id("ntree"), "ntree (количество деревьев)",
+    numericInput(id("ntree"), "Количество деревьев",
                  value = params$ntree %||% 500, min = 10, max = 5000, step = 10),
-    numericInput(id("mtry"), "mtry (число признаков для разбиения)",
-                 value = mtry_val, min = 1, max = max_mtry, step = 1),
-    numericInput(id("nodesize"), "nodesize (мин. размер листа)",
-                 value = params$nodesize %||% 5, min = 1, max = 100, step = 1),
-    numericInput(id("maxnodes"), "maxnodes (макс. число узлов, 0 = без ограничений)",
-                 value = params$maxnodes %||% 0, min = 0, max = 2000, step = 1),
-    selectInput(id("replace"), "replace (выборка с возвращением)",
-                choices = c("TRUE" = TRUE, "FALSE" = FALSE),
-                selected = params$replace %||% TRUE,
-                selectize = FALSE)
+    sliderInput(id("feature_fraction"), "Доля признаков для разбиения",
+                min = 0.1, max = 1, value = params$feature_fraction %||% 0.5, step = 0.05),
+    sliderInput(id("sample_fraction"), "Доля обучающей выборки для каждого дерева",
+                min = 0.1, max = 1, value = params$sample_fraction %||% 0.8, step = 0.05),
+    numericInput(id("minsplit"), "Минимальный размер узла для разделения",
+                 value = params$minsplit %||% 2, min = 1, max = 1000, step = 1),
+    numericInput(id("maxdepth"), "Максимальная глубина дерева",
+                 value = params$maxdepth %||% 30, min = 1, max = 100, step = 1),
+    if (show_threshold) {
+      tagList(
+        sliderInput(id("threshold"), "Порог положительного класса (2-й уровень)",
+                    min = 0.01, max = 0.99,
+                    value = params$threshold %||% 0.5, step = 0.01),
+        helpText("Если вероятность второго уровня достигает порога, выбирается он; иначе — первый уровень.")
+      )
+    } else if (show_multiclass_note) {
+      helpText("Для нескольких классов предсказывается класс с наибольшей вероятностью; единый порог здесь не применяется.")
+    }
   )
 }
 
-render_et_params <- function(ns, prefix, params, n_features = 50) {
-  max_mtry <- max(1, n_features)
+render_et_params <- function(ns, prefix, params, n_features = 50,
+                             show_threshold = FALSE, show_multiclass_note = FALSE) {
   id <- function(x) ns(paste0(prefix, x))
-  mtry_val <- params$mtry
-  if (is.null(mtry_val) || is.na(mtry_val) || mtry_val > max_mtry) mtry_val <- floor(sqrt(max_mtry))
-  tagList(
-    numericInput(id("ntree"), "num.trees (количество деревьев)",
-                 value = params$ntree %||% 500, min = 10, max = 10000, step = 10),
-    numericInput(id("mtry"), "mtry (число признаков для разбиения)",
-                 value = mtry_val, min = 1, max = max_mtry, step = 1),
-    numericInput(id("nodesize"), "min.node.size (мин. размер листа)",
-                 value = params$nodesize %||% 1, min = 1, max = 100, step = 1)
-  )
+  render_rf_params(ns, prefix, params, n_features,
+                   show_threshold = show_threshold,
+                   show_multiclass_note = show_multiclass_note)
 }
 
-render_gbm_params <- function(ns, prefix, params, n_features = 50) {
+render_gbm_params <- function(ns, prefix, params, n_features = 50,
+                              show_threshold = FALSE, show_multiclass_note = FALSE) {
   id <- function(x) ns(paste0(prefix, x))
   tagList(
-    numericInput(id("n.trees"), "n.trees (количество деревьев)",
+    numericInput(id("n.trees"), "Количество деревьев",
                  value = params$n.trees %||% 100, min = 10, max = 10000, step = 10),
-    numericInput(id("interaction.depth"), "interaction.depth (глубина деревьев)",
+    numericInput(id("interaction.depth"), "Максимальная глубина дерева",
                  value = params$interaction.depth %||% 3, min = 1, max = 100, step = 1),
-    numericInput(id("shrinkage"), "shrinkage (скорость обучения)",
-                 value = params$shrinkage %||% 0.1, min = 0.001, max = 1, step = 0.001)
+    numericInput(id("shrinkage"), "Скорость обучения",
+                 value = params$shrinkage %||% 0.1, min = 0.001, max = 1, step = 0.001),
+    sliderInput(id("bag_fraction"), "Доля объектов обучающей выборки",
+                min = 0.1, max = 1, value = params$bag_fraction %||% 0.5, step = 0.05),
+    if (show_threshold) {
+      sliderInput(id("threshold"), "Порог положительного класса (2-й уровень)",
+                  min = 0.01, max = 0.99,
+                  value = params$threshold %||% 0.5, step = 0.01)
+    } else if (show_multiclass_note) {
+      helpText("Для нескольких классов предсказывается класс с наибольшей вероятностью; единый порог здесь не применяется.")
+    }
   )
 }
 
-render_xgb_params <- function(ns, prefix, params, n_features = 50) {
+render_xgb_params <- function(ns, prefix, params, n_features = 50,
+                              show_threshold = FALSE, show_multiclass_note = FALSE) {
   id <- function(x) ns(paste0(prefix, x))
   tagList(
-    numericInput(id("nrounds"), "nrounds (количество деревьев)",
+    numericInput(id("nrounds"), "Количество итераций",
                  value = params$nrounds %||% 500, min = 1, max = 10000, step = 10),
-    numericInput(id("max_depth"), "max_depth (максимальная глубина дерева)",
+    numericInput(id("max_depth"), "Максимальная глубина дерева",
                  value = params$max_depth %||% 6, min = 1, max = 150, step = 1),
-    numericInput(id("eta"), "eta (скорость обучения)",
+    numericInput(id("eta"), "Скорость обучения",
                  value = params$eta %||% 0.3, min = 0.001, max = 1, step = 0.001),
-    numericInput(id("subsample"), "subsample (доля строк для каждого дерева)",
-                 value = params$subsample %||% 1, min = 0.1, max = 1, step = 0.05)
+    sliderInput(id("subsample"), "Доля объектов обучающей выборки",
+                min = 0.1, max = 1, value = params$subsample %||% 1, step = 0.05),
+    sliderInput(id("colsample_bytree"), "Доля признаков для каждого дерева",
+                min = 0.1, max = 1, value = params$colsample_bytree %||% 0.8, step = 0.05),
+    numericInput(id("min_child_weight"), "Минимальный суммарный вес объектов в листе",
+                 value = params$min_child_weight %||% 1, min = 0, max = 100, step = 0.1),
+    numericInput(id("gamma"), "Минимальное улучшение для разделения",
+                 value = params$gamma %||% 0, min = 0, max = 100, step = 0.1),
+    numericInput(id("reg_alpha"), "L1-регуляризация",
+                 value = params$reg_alpha %||% 0, min = 0, max = 100, step = 0.1),
+    numericInput(id("reg_lambda"), "L2-регуляризация",
+                 value = params$reg_lambda %||% 1, min = 0, max = 100, step = 0.1),
+    if (show_threshold) {
+      sliderInput(id("threshold"), "Порог положительного класса (2-й уровень)",
+                  min = 0.01, max = 0.99,
+                  value = params$threshold %||% 0.5, step = 0.01)
+    } else if (show_multiclass_note) {
+      helpText("Для нескольких классов предсказывается класс с наибольшей вероятностью; единый порог здесь не применяется.")
+    }
   )
 }
 
-render_ada_params <- function(ns, prefix, params, n_features = 50) {
+render_ada_params <- function(ns, prefix, params, n_features = 50,
+                              show_threshold = FALSE, show_multiclass_note = FALSE) {
   id <- function(x) ns(paste0(prefix, x))
   tagList(
-    numericInput(id("mfinal"), "mfinal (кол-во итераций)",
+    numericInput(id("mfinal"), "Количество итераций",
                  value = params$mfinal %||% 100, min = 10, max = 5000, step = 10),
-    numericInput(id("maxdepth"), "maxdepth (глубина дерева)",
+    numericInput(id("maxdepth"), "Максимальная глубина дерева",
                  value = params$maxdepth %||% 2, min = 1, max = 50, step = 1),
-    selectInput(id("coeflearn"), "coeflearn",
-                choices = c("Breiman", "Freund", "Zhu"),
+    selectInput(id("coeflearn"), "Правило расчета вклада моделей",
+                choices = c("Breiman" = "Breiman", "Freund" = "Freund", "Zhu" = "Zhu"),
                 selected = params$coeflearn %||% "Breiman",
-                selectize = FALSE)
+                selectize = FALSE),
+    if (show_threshold) {
+      sliderInput(id("threshold"), "Порог положительного класса (2-й уровень)",
+                  min = 0.01, max = 0.99,
+                  value = params$threshold %||% 0.5, step = 0.01)
+    } else if (show_multiclass_note) {
+      helpText("Для нескольких классов предсказывается класс с наибольшей вероятностью; единый порог здесь не применяется.")
+    }
   )
 }
 
@@ -207,8 +247,27 @@ render_nb_params <- function(ns, prefix, params, n_features = 50,
   )
 }
 
-render_lda_params <- function(ns, prefix, params, n_features = 50) {
-  p("Параметры для настройки отсутствуют")
+render_lda_params <- function(ns, prefix, params, n_features = 50,
+                              show_threshold = FALSE,
+                              show_multiclass_note = FALSE) {
+  id <- function(x) ns(paste0(prefix, x))
+  tagList(
+    helpText("Априорные вероятности классов определяются автоматически по долям классов в обучающей выборке."),
+    numericInput(id("tol"), "Порог линейной зависимости признаков",
+                 value = params$tol %||% 1e-4,
+                 min = 1e-12, max = 1, step = 1e-5),
+    helpText("Признаки с меньшим вкладом, чем этот порог, считаются линейно зависимыми."),
+    if (show_threshold) {
+      tagList(
+        sliderInput(id("threshold"), "Порог положительного класса (2-й уровень)",
+                    min = 0.01, max = 0.99,
+                    value = params$threshold %||% 0.5, step = 0.01),
+        helpText("Если вероятность второго уровня достигает порога, выбирается он; иначе — первый уровень.")
+      )
+    } else if (show_multiclass_note) {
+      helpText("Для нескольких классов предсказывается класс с наибольшей вероятностью; единый порог здесь не применяется.")
+    }
+  )
 }
 
 # Диспетчер
@@ -216,13 +275,39 @@ render_model_params <- function(ns, prefix, model_id, params, n_features = 50,
                                 show_glm_threshold = FALSE,
                                 show_multiclass_threshold_note = FALSE,
                                 show_nb_threshold = FALSE,
-                                show_multiclass_nb_note = FALSE) {
+                                show_multiclass_nb_note = FALSE,
+                                show_lda_threshold = FALSE,
+                                show_multiclass_lda_note = FALSE,
+                                show_rf_et_threshold = FALSE,
+                                show_multiclass_rf_et_note = FALSE,
+                                show_boosting_threshold = FALSE,
+                                show_multiclass_boosting_note = FALSE) {
   switch(model_id,
-    "rf"    = render_rf_params(ns, prefix, params, n_features),
-    "et"    = render_et_params(ns, prefix, params, n_features),
-    "gbm"   = render_gbm_params(ns, prefix, params, n_features),
-    "xgb"   = render_xgb_params(ns, prefix, params, n_features),
-    "ada"   = render_ada_params(ns, prefix, params, n_features),
+    "rf"    = render_rf_params(
+      ns, prefix, params, n_features,
+      show_threshold = show_rf_et_threshold,
+      show_multiclass_note = show_multiclass_rf_et_note
+    ),
+    "et"    = render_et_params(
+      ns, prefix, params, n_features,
+      show_threshold = show_rf_et_threshold,
+      show_multiclass_note = show_multiclass_rf_et_note
+    ),
+    "gbm"   = render_gbm_params(
+      ns, prefix, params, n_features,
+      show_threshold = show_boosting_threshold,
+      show_multiclass_note = show_multiclass_boosting_note
+    ),
+    "xgb"   = render_xgb_params(
+      ns, prefix, params, n_features,
+      show_threshold = show_boosting_threshold,
+      show_multiclass_note = show_multiclass_boosting_note
+    ),
+    "ada"   = render_ada_params(
+      ns, prefix, params, n_features,
+      show_threshold = show_boosting_threshold,
+      show_multiclass_note = show_multiclass_boosting_note
+    ),
     "glm"   = render_glm_params(
       ns, prefix, params, n_features,
       show_threshold = show_glm_threshold,
@@ -235,7 +320,11 @@ render_model_params <- function(ns, prefix, model_id, params, n_features = 50,
       show_threshold = show_nb_threshold,
       show_multiclass_note = show_multiclass_nb_note
     ),
-    "lda"   = render_lda_params(ns, prefix, params, n_features),
+    "lda"   = render_lda_params(
+      ns, prefix, params, n_features,
+      show_threshold = show_lda_threshold,
+      show_multiclass_note = show_multiclass_lda_note
+    ),
     stop(paste("Неизвестная модель:", model_id))
   )
 }
@@ -310,9 +399,29 @@ modelParamsServer <- function(id, session_data) {
     
     output$models_checkbox_ui <- renderUI({
       req(session_data$model_params)
-      checkboxGroupInput(ns("models_selected"), NULL,
-        choices = all_model_choices,
-        selected = session_data$model_params$selected_models)
+      selected <- session_data$model_params$selected_models %||% character(0)
+      tagList(
+        h5("Модели бэггинга"),
+        checkboxGroupInput(ns("models_bagging"), NULL,
+          choices = bagging_model_choices,
+          selected = intersect(selected, bagging_model_choices),
+          inline = TRUE),
+        h5("Модели бустинга"),
+        checkboxGroupInput(ns("models_boosting"), NULL,
+          choices = boosting_model_choices,
+          selected = intersect(selected, boosting_model_choices),
+          inline = TRUE),
+        h5("Стекинг"),
+        checkboxGroupInput(ns("models_stacking"), NULL,
+          choices = stacking_model_choices,
+          selected = intersect(selected, stacking_model_choices),
+          inline = TRUE),
+        h5("Обычные модели"),
+        checkboxGroupInput(ns("models_regular"), NULL,
+          choices = regular_model_choices,
+          selected = intersect(selected, regular_model_choices),
+          inline = TRUE)
+      )
     })
     
     output$train_ratio_ui <- renderUI({
@@ -337,6 +446,23 @@ modelParamsServer <- function(id, session_data) {
       if (!is.null(df)) ncol(df) - 1 else 50
     }
 
+    get_selected_models <- function() {
+      bagging <- input$models_bagging
+      boosting <- input$models_boosting
+      stacking <- input$models_stacking
+      regular <- input$models_regular
+
+      if (is.null(bagging) && is.null(boosting) &&
+          is.null(stacking) && is.null(regular)) {
+        return(session_data$model_params$selected_models %||% character(0))
+      }
+
+      c(bagging %||% character(0),
+        boosting %||% character(0),
+        stacking %||% character(0),
+        regular %||% character(0))
+    }
+
     get_target_class_count <- function() {
       df <- data_reactive()
       target <- session_data$model_params$target_var
@@ -345,9 +471,9 @@ modelParamsServer <- function(id, session_data) {
       }
       length(unique(stats::na.omit(df[[target]])))
     }
-    
+
     output$params_tabs <- renderUI({
-      selected <- input$models_selected
+      selected <- get_selected_models()
       if (is.null(selected) || length(selected) == 0) {
         return(
           div(class = "card-modern",
@@ -371,11 +497,51 @@ modelParamsServer <- function(id, session_data) {
     })
     
     # ---- Параметры обычных моделей ----
-    output$params_rf    <- renderUI({ render_model_params(ns, "rf_",    "rf",    session_data$model_params$params$rf,    get_n_features()) })
-    output$params_et    <- renderUI({ render_model_params(ns, "et_",    "et",    session_data$model_params$params$et,    get_n_features()) })
-    output$params_gbm   <- renderUI({ render_model_params(ns, "gbm_",   "gbm",   session_data$model_params$params$gbm,   get_n_features()) })
-    output$params_xgb   <- renderUI({ render_model_params(ns, "xgb_",   "xgb",   session_data$model_params$params$xgb,   get_n_features()) })
-    output$params_ada   <- renderUI({ render_model_params(ns, "ada_",   "ada",   session_data$model_params$params$ada,   get_n_features()) })
+    output$params_rf <- renderUI({
+      class_count <- get_target_class_count()
+      render_model_params(
+        ns, "rf_", "rf", session_data$model_params$params$rf,
+        get_n_features(),
+        show_rf_et_threshold = identical(class_count, 2L),
+        show_multiclass_rf_et_note = !is.na(class_count) && class_count > 2L
+      )
+    })
+    output$params_et <- renderUI({
+      class_count <- get_target_class_count()
+      render_model_params(
+        ns, "et_", "et", session_data$model_params$params$et,
+        get_n_features(),
+        show_rf_et_threshold = identical(class_count, 2L),
+        show_multiclass_rf_et_note = !is.na(class_count) && class_count > 2L
+      )
+    })
+    output$params_gbm <- renderUI({
+      class_count <- get_target_class_count()
+      render_model_params(
+        ns, "gbm_", "gbm", session_data$model_params$params$gbm,
+        get_n_features(),
+        show_boosting_threshold = identical(class_count, 2L),
+        show_multiclass_boosting_note = !is.na(class_count) && class_count > 2L
+      )
+    })
+    output$params_xgb <- renderUI({
+      class_count <- get_target_class_count()
+      render_model_params(
+        ns, "xgb_", "xgb", session_data$model_params$params$xgb,
+        get_n_features(),
+        show_boosting_threshold = identical(class_count, 2L),
+        show_multiclass_boosting_note = !is.na(class_count) && class_count > 2L
+      )
+    })
+    output$params_ada <- renderUI({
+      class_count <- get_target_class_count()
+      render_model_params(
+        ns, "ada_", "ada", session_data$model_params$params$ada,
+        get_n_features(),
+        show_boosting_threshold = identical(class_count, 2L),
+        show_multiclass_boosting_note = !is.na(class_count) && class_count > 2L
+      )
+    })
     output$params_glm   <- renderUI({
       class_count <- get_target_class_count()
       render_model_params(
@@ -396,7 +562,15 @@ modelParamsServer <- function(id, session_data) {
         show_multiclass_nb_note = !is.na(class_count) && class_count > 2L
       )
     })
-    output$params_lda   <- renderUI({ render_model_params(ns, "lda_",   "lda",   session_data$model_params$params$lda,   get_n_features()) })
+    output$params_lda <- renderUI({
+      class_count <- get_target_class_count()
+      render_model_params(
+        ns, "lda_", "lda", session_data$model_params$params$lda,
+        get_n_features(),
+        show_lda_threshold = !is.na(class_count) && class_count == 2L,
+        show_multiclass_lda_note = !is.na(class_count) && class_count > 2L
+      )
+    })
     
     # ---- Параметры стекинга ----
     output$params_stack <- renderUI({
@@ -405,9 +579,18 @@ modelParamsServer <- function(id, session_data) {
       
       base_tabs <- lapply(base_models, function(bm) {
         bm_params <- p$base_params[[bm]] %||% params_model()[[bm]] %||% list()
+        class_count <- get_target_class_count()
         tabPanel(model_names[bm] %||% bm, value = bm, br(),
                  render_model_params(ns, paste0("stack_", bm, "_"), bm, bm_params,
-                                     get_n_features()))
+                                     get_n_features(),
+                                     show_rf_et_threshold = !is.na(class_count) &&
+                                       class_count == 2L && bm %in% c("rf", "et"),
+                                     show_multiclass_rf_et_note = !is.na(class_count) &&
+                                       class_count > 2L && bm %in% c("rf", "et"),
+                                     show_boosting_threshold = !is.na(class_count) &&
+                                       class_count == 2L && bm %in% c("gbm", "xgb", "ada"),
+                                     show_multiclass_boosting_note = !is.na(class_count) &&
+                                       class_count > 2L && bm %in% c("gbm", "xgb", "ada")))
       })
       
       # Параметры метамодели (текущей выбранной)
@@ -421,13 +604,16 @@ modelParamsServer <- function(id, session_data) {
       tagList(
         h5("Настройка стекинга"),
         fluidRow(
-          column(6, checkboxGroupInput(ns("stack_base_models"), "Выберите базовые модели",
+          column(6, checkboxGroupInput(ns("stack_base_models"), "Выберите модели первого уровня",
                                        choices = stackable_models, selected = base_models)),
-          column(6, radioButtons(ns("stack_meta_model"), "Выберите метамодель",
+          column(6, radioButtons(ns("stack_meta_model"), "Выберите модель второго уровня",
                                  choices = stackable_models, selected = meta_model_id))
         ),
+        numericInput(ns("stack_n_folds"), "Количество фолдов кросс-валидации",
+                     value = p$n_folds %||% 5, min = 2, max = 10, step = 1),
+        helpText("Каждая модель первого уровня обучается на разных частях данных и проверяется на оставшемся фолде."),
         hr(),
-        h5("Параметры метамодели"),
+        h5("Параметры модели второго уровня"),
         {
           class_count <- get_target_class_count()
           render_model_params(
@@ -440,11 +626,23 @@ modelParamsServer <- function(id, session_data) {
             show_nb_threshold = !is.na(class_count) && class_count == 2L &&
               identical(meta_model_id, "nb"),
             show_multiclass_nb_note = !is.na(class_count) &&
-              class_count > 2L && identical(meta_model_id, "nb")
+              class_count > 2L && identical(meta_model_id, "nb"),
+            show_lda_threshold = !is.na(class_count) && class_count == 2L &&
+              identical(meta_model_id, "lda"),
+            show_multiclass_lda_note = !is.na(class_count) &&
+              class_count > 2L && identical(meta_model_id, "lda"),
+            show_rf_et_threshold = !is.na(class_count) && class_count == 2L &&
+              meta_model_id %in% c("rf", "et"),
+            show_multiclass_rf_et_note = !is.na(class_count) &&
+              class_count > 2L && meta_model_id %in% c("rf", "et"),
+            show_boosting_threshold = !is.na(class_count) && class_count == 2L &&
+              meta_model_id %in% c("gbm", "xgb", "ada"),
+            show_multiclass_boosting_note = !is.na(class_count) &&
+              class_count > 2L && meta_model_id %in% c("gbm", "xgb", "ada")
           )
         },
         hr(),
-        h5("Параметры базовых моделей"),
+        h5("Параметры моделей первого уровня"),
         if (length(base_models) > 0) {
           do.call(tabsetPanel, c(id = ns("stack_base_tabs"), base_tabs))
         } else {
@@ -454,28 +652,40 @@ modelParamsServer <- function(id, session_data) {
     })
     
     # ---- Синхронизация ----
-    observeEvent(input$models_selected, {
-      session_data$model_params$selected_models <- input$models_selected
-      for (m in input$models_selected) {
+    observeEvent(
+      list(
+        input$models_bagging,
+        input$models_boosting,
+        input$models_stacking,
+        input$models_regular
+      ),
+      {
+      selected <- get_selected_models()
+      session_data$model_params$selected_models <- selected
+      for (m in selected) {
         if (!(m %in% names(session_data$model_params$params)))
           session_data$model_params$params[[m]] <- params_model()[[m]]
       }
-    })
+      },
+      ignoreInit = TRUE
+    )
     
     observeEvent(input$target_var,  { session_data$model_params$target_var <- input$target_var })
     observeEvent(input$train_ratio, { session_data$model_params$train_ratio <- input$train_ratio })
     
     # Списки параметров для генерации observer-ов
     model_param_defs <- list(
-      rf = c("ntree", "mtry", "nodesize", "maxnodes", "replace"),
-      et = c("ntree", "mtry", "nodesize"),
-      gbm = c("n.trees", "interaction.depth", "shrinkage"),
-      xgb = c("nrounds", "max_depth", "eta", "subsample"),
-      ada = c("mfinal", "maxdepth", "coeflearn"),
+      rf = c("ntree", "feature_fraction", "sample_fraction", "minsplit", "maxdepth", "threshold"),
+      et = c("ntree", "feature_fraction", "sample_fraction", "minsplit", "maxdepth", "threshold"),
+      gbm = c("n.trees", "interaction.depth", "shrinkage", "bag_fraction", "threshold"),
+      xgb = c("nrounds", "max_depth", "eta", "subsample", "colsample_bytree",
+              "min_child_weight", "gamma", "reg_alpha", "reg_lambda", "threshold"),
+      ada = c("mfinal", "maxdepth", "coeflearn", "threshold"),
       glm = c("maxit", "threshold"),
       knn = c("k", "kernel", "distance"),
       rpart = c("cp", "maxdepth", "minsplit", "minbucket", "split"),
-      nb = c("fL", "usekernel", "adjust", "threshold")
+      nb = c("fL", "usekernel", "adjust", "threshold"),
+      lda = c("tol", "threshold")
     )
     
     # Параметры обычных моделей (генерация observer-ов через циклы)
@@ -518,19 +728,33 @@ modelParamsServer <- function(id, session_data) {
       session_data$model_params$params$stack$meta_model <- input$stack_meta_model
       session_data$model_params$params$stack$meta_params <- params_model()[[input$stack_meta_model]] %||% list()
     })
+
+    observeEvent(input$stack_n_folds, {
+      value <- input$stack_n_folds
+      if (!is.null(value)) {
+        session_data$model_params$params$stack$n_folds <- as.integer(value)
+      }
+    }, ignoreNULL = TRUE, ignoreInit = TRUE)
     
     # Параметры базовых моделей стекинга (префикс "stack_<model>_")
     stack_param_defs <- list(
-      c("rf", "ntree"), c("rf", "mtry"), c("rf", "nodesize"), c("rf", "maxnodes"), c("rf", "replace"),
-      c("et", "ntree"), c("et", "mtry"), c("et", "nodesize"),
+      c("rf", "ntree"), c("rf", "feature_fraction"), c("rf", "sample_fraction"),
+      c("rf", "minsplit"), c("rf", "maxdepth"), c("rf", "threshold"),
+      c("et", "ntree"), c("et", "feature_fraction"), c("et", "sample_fraction"),
+      c("et", "minsplit"), c("et", "maxdepth"), c("et", "threshold"),
       c("gbm", "n.trees"), c("gbm", "interaction.depth"), c("gbm", "shrinkage"),
+      c("gbm", "bag_fraction"), c("gbm", "threshold"),
       c("xgb", "nrounds"), c("xgb", "max_depth"), c("xgb", "eta"), c("xgb", "subsample"),
-      c("ada", "mfinal"), c("ada", "maxdepth"), c("ada", "coeflearn"),
+      c("xgb", "colsample_bytree"), c("xgb", "min_child_weight"), c("xgb", "gamma"),
+      c("xgb", "reg_alpha"), c("xgb", "reg_lambda"),
+      c("xgb", "threshold"),
+      c("ada", "mfinal"), c("ada", "maxdepth"), c("ada", "coeflearn"), c("ada", "threshold"),
       c("glm", "maxit"), c("glm", "threshold"),
       c("knn", "k"), c("knn", "kernel"), c("knn", "distance"),
       c("rpart", "cp"), c("rpart", "maxdepth"), c("rpart", "minsplit"),
       c("rpart", "minbucket"), c("rpart", "split"),
-      c("nb", "fL"), c("nb", "usekernel"), c("nb", "adjust")
+      c("nb", "fL"), c("nb", "usekernel"), c("nb", "adjust"),
+      c("lda", "tol")
     )
     
     for (.def in stack_param_defs) {
@@ -555,14 +779,16 @@ modelParamsServer <- function(id, session_data) {
     
     # Параметры метамодели стекинга (префикс "stack_meta_")
     meta_param_defs <- list(
-      c("ntree"), c("mtry"), c("nodesize"), c("maxnodes"), c("replace"),
-      c("n.trees"), c("interaction.depth"), c("shrinkage"),
-      c("nrounds"), c("max_depth"), c("eta"), c("subsample"),
+      c("ntree"), c("feature_fraction"), c("sample_fraction"), c("minsplit"), c("maxdepth"),
+      c("n.trees"), c("interaction.depth"), c("shrinkage"), c("bag_fraction"),
+      c("nrounds"), c("max_depth"), c("eta"), c("subsample"), c("colsample_bytree"),
+      c("min_child_weight"), c("gamma"), c("reg_alpha"), c("reg_lambda"),
       c("mfinal"), c("maxdepth"), c("coeflearn"),
       c("maxit"), c("threshold"), c("k"), c("kernel"), c("distance"),
       c("cp"), c("fL"),
       c("minsplit"), c("minbucket"), c("split"),
-      c("usekernel"), c("adjust")
+      c("usekernel"), c("adjust"),
+      c("tol"), c("threshold")
     )
     
     for (.def in meta_param_defs) {
